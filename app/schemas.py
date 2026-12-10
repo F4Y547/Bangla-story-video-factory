@@ -263,3 +263,4 @@ class StoryRequest(BaseModel):
     language: Literal["bn", "en", "bilingual"] = "bn"
     age_suitability: str = "family"
     title_hint: str = ""
+    visual_style: str = ""

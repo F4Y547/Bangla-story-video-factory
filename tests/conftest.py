@@ -18,6 +18,7 @@ _TMP = Path(tempfile.mkdtemp(prefix="bsvf-tests-"))
 os.environ["BSVF_DB_URL"] = f"sqlite:///{(_TMP / 'test.db').as_posix()}"
 os.environ["BSVF_PROJECTS_DIR"] = str(_TMP / "projects")
 os.environ["BSVF_STORAGE_DIR"] = str(_TMP / "storage")
+os.environ["BSVF_ASSETS_DIR"] = str(_TMP / "assets")
 os.environ["BSVF_TTS_PROVIDER"] = "none"
 os.environ["BSVF_LLM_PROVIDER"] = "offline"
 

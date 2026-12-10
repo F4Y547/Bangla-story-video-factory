@@ -373,6 +373,93 @@ class ProviderSettings(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=utcnow)
 
 
+class VoiceProfile(SQLModel, table=True):
+    """Reusable voice identity. project_id == '' means available to all projects."""
+    __tablename__ = "voice_profiles"
+
+    id: str = Field(default_factory=new_id, primary_key=True)
+    project_id: str = Field(default="", index=True)
+    name: str = ""
+    character_name: str = ""
+    description: str = ""
+    voice_identity: str = ""
+    gender_presentation: str = ""
+    age_style: str = ""
+    language: str = "bn"
+    notes: str = ""
+    provider: str = "indicf5"
+    reference_path: str = ""          # relative to PROJECTS_DIR
+    reference_transcript: str = ""
+    reference_duration: float = 0.0
+    speed: float = 1.0
+    pitch_semitones: float = 0.0
+    volume: float = 1.0
+    preset: str = "normal_narrator"
+    effects_json: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
+    is_active: bool = True
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
+class DialogueAudioLine(SQLModel, table=True):
+    """One extracted dialogue/narration line with original and prepared text."""
+    __tablename__ = "dialogue_audio_lines"
+
+    id: str = Field(default_factory=new_id, primary_key=True)
+    project_id: str = Field(index=True)
+    scene_id: str = Field(index=True)
+    shot_id: str = ""
+    line_key: str = Field(index=True)   # e.g. SCENE_001_SHOT_001_N_1
+    character: str = ""
+    text_original: str = Field(default="", sa_column=Column(Text))
+    text_prepared: str = Field(default="", sa_column=Column(Text))
+    delivery: str = ""
+    pause_after: float = 0.0
+    profile_id: str = ""
+    status: str = "PENDING"
+    error: str = ""
+    started_at: float = 0.0
+    duration: float = 0.0
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
+class VoiceTake(SQLModel, table=True):
+    """Generated take for one dialogue line (multiple takes, approval tracked)."""
+    __tablename__ = "voice_takes"
+
+    id: str = Field(default_factory=new_id, primary_key=True)
+    project_id: str = Field(index=True)
+    line_id: str = Field(index=True, foreign_key="dialogue_audio_lines.id")
+    take: int = 1
+    file_path: str = ""
+    duration: float = 0.0
+    sample_rate: int = 24000
+    profile_id: str = ""
+    provider: str = "indicf5"
+    model: str = ""
+    params_json: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
+    approval: str = ApprovalState.DRAFT.value
+    selected: bool = False
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class VoiceGenerationJob(SQLModel, table=True):
+    """Persisted record alongside the general GenerationJob queue row."""
+    __tablename__ = "voice_generation_jobs"
+
+    id: str = Field(default_factory=new_id, primary_key=True)
+    project_id: str = Field(index=True)
+    job_id: str = Field(default="", index=True)       # GenerationJob.id
+    kind: str = "single"                   # single | batch | scene | preview
+    line_ids: list[str] = Field(default_factory=list, sa_column=Column(JSON))
+    status: str = JobStatus.QUEUED.value
+    progress: float = 0.0
+    error: str = ""
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
 class PipelineCheckpoint(SQLModel, table=True):
     __tablename__ = "pipeline_checkpoints"
 

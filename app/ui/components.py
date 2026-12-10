@@ -16,35 +16,61 @@ NAV = [
     ("/", "Dashboard", "space_dashboard"),
     ("/new", "New Story", "auto_awesome"),
     ("/projects", "Story Library", "library_books"),
+    ("/voice-studio", "Voice Studio", "graphic_eq"),
     ("/settings", "Settings", "settings"),
 ]
 
-INK = "#1d2733"
-CREAM = "#f7f4ec"
-LINE = "#e3dbc9"
-ACCENT = "#9a5b2c"
+# Dark cinematic studio palette. INK is the light foreground text colour used by
+# inline styles throughout the pages; PANEL is the deep navy surface colour.
+INK = "#e8edf4"
+PANEL = "#121a26"
+PANEL_DEEP = "#0d131c"
+CREAM = "#0e141d"
+LINE = "#2b3848"
+ACCENT = "#f0a44a"
+MUTED = "#9db0c4"
 
 STYLE = """
 <style>
-  body { font-family: 'Inter','Segoe UI',system-ui,sans-serif; background: %(cream)s; }
-  .bn { font-family: 'Noto Sans Bengali','Nirmala UI','Vrinda','Shonar Bangla',sans-serif; line-height:1.85; }
+  @font-face {
+    font-family: 'Noto Sans Bengali Local';
+    src: url('/assets/fonts/NotoSansBengali-Regular.ttf') format('truetype');
+    font-display: swap;
+  }
+  body {
+    font-family: 'Inter','Segoe UI',system-ui,sans-serif;
+    background: radial-gradient(1200px 620px at 85%% -10%%, #1b2b3d 0%%, %(cream)s 55%%);
+    color: %(ink)s;
+  }
+  .bn { font-family: 'Noto Sans Bengali Local','Noto Sans Bengali','Nirmala UI','Vrinda',sans-serif; line-height:1.9; }
   .mono, .prompt-box { font-family: ui-monospace,'Cascadia Mono','Consolas',monospace; }
-  .prompt-box { white-space: pre-wrap; font-size: 12px; line-height: 1.6; }
+  .prompt-box {
+    white-space: pre-wrap; font-size: 12px; line-height: 1.6;
+    background: %(panel_deep)s; border: 1px solid %(line)s; border-radius: 10px; padding: 12px;
+  }
   .q-card { border-radius: 14px !important; }
-  .studio-card { background:#fff; border:1px solid %(line)s; border-radius:14px; }
-  .nav-active { background: rgba(255,255,255,.12) !important; border-left:3px solid %(accent)s; }
+  .studio-card {
+    background: linear-gradient(160deg, rgba(33,46,63,.96), rgba(18,26,38,.96));
+    border: 1px solid %(line)s; border-radius: 14px;
+    box-shadow: 0 8px 26px rgba(0,0,0,.22); color: %(ink)s;
+  }
+  .studio-card:hover { border-color: rgba(240,164,74,.45); transition: border-color .18s ease; }
+  .nav-active { background: rgba(240,164,74,.14) !important; border-left:3px solid %(accent)s; }
   .stage-dot { width:9px; height:9px; border-radius:50%%; display:inline-block; }
   .tab-active { color: %(accent)s !important; }
+  .studio-label { color: %(muted)s; }
+  .studio-input input, .studio-input textarea { color: %(ink)s !important; }
   ::-webkit-scrollbar { width:10px; height:10px; }
-  ::-webkit-scrollbar-thumb { background:#d8cfbb; border-radius:6px; }
+  ::-webkit-scrollbar-thumb { background:#34445a; border-radius:6px; }
 </style>
-""" % {"cream": CREAM, "line": LINE, "accent": ACCENT}
+""" % {"cream": CREAM, "line": LINE, "accent": ACCENT, "ink": INK,
+       "panel_deep": PANEL_DEEP, "muted": MUTED}
 
 
 @contextmanager
 def shell(active: str = "/"):
     ui.add_head_html(STYLE)
-    with ui.header().classes("items-center justify-between px-6 py-3").style(f"background:{INK}"):
+    with ui.header().classes("items-center justify-between px-6 py-3").style(f"background:{PANEL}"):
         with ui.row().classes("items-center gap-3"):
             ui.icon("movie_filter").classes("text-2xl").style("color:#e9b872")
             with ui.column().classes("gap-0"):
@@ -54,7 +80,7 @@ def shell(active: str = "/"):
             ui.badge("MVP", color="amber-8").props("outline")
             ui.button("New Story", icon="add", on_click=lambda: ui.navigate.to("/new")).props("flat dense").classes("text-white")
 
-    with ui.left_drawer(value=True, bordered=False).classes("p-2").style(f"background:{INK}"):
+    with ui.left_drawer(value=True, bordered=False).classes("p-2").style(f"background:{PANEL}"):
         for target, label, icon in NAV:
             is_active = target == active
             with ui.row().classes(
@@ -75,7 +101,7 @@ def page_title(title: str, subtitle: str = "", actions: Optional[Callable] = Non
         with ui.column().classes("gap-1"):
             ui.label(title).classes("text-2xl font-semibold").style(f"color:{INK}")
             if subtitle:
-                ui.label(subtitle).classes("text-sm").style("color:#7b7364")
+                ui.label(subtitle).classes("text-sm").style(f"color:{MUTED}")
         if actions:
             with ui.row().classes("gap-2"):
                 actions()
@@ -84,18 +110,18 @@ def page_title(title: str, subtitle: str = "", actions: Optional[Callable] = Non
 def stat_card(label: str, value: str, icon: str, hint: str = "") -> None:
     with ui.card().classes("studio-card p-4 gap-1 flex-1 min-w-[150px]"):
         with ui.row().classes("items-center justify-between w-full"):
-            ui.label(label).classes("text-[11px] uppercase tracking-wide").style("color:#8b8272")
+            ui.label(label).classes("text-[11px] uppercase tracking-wide").style(f"color:{MUTED}")
             ui.icon(icon).classes("text-lg").style(f"color:{ACCENT}")
         ui.label(str(value)).classes("text-2xl font-semibold").style(f"color:{INK}")
         if hint:
-            ui.label(hint).classes("text-[11px]").style("color:#9a927f")
+            ui.label(hint).classes("text-[11px]").style(f"color:{MUTED}")
 
 
 def section(title: str, hint: str = ""):
     with ui.row().classes("items-center gap-2 mt-2"):
         ui.label(title).classes("text-base font-semibold").style(f"color:{INK}")
         if hint:
-            ui.label(hint).classes("text-xs").style("color:#9a927f")
+            ui.label(hint).classes("text-xs").style(f"color:{MUTED}")
 
 
 def stage_color(status: str) -> str:
@@ -128,7 +154,35 @@ def stage_row(name: str, status: str, detail: str = "") -> None:
         ui.element("span").classes("stage-dot").style(f"background:{stage_color(status)}")
         ui.label(STAGE_LABELS.get(name, name.replace("_", " ").title())).classes("text-sm w-32").style(f"color:{INK}")
         ui.label(status or "PENDING").classes("text-[11px] font-mono").style(f"color:{stage_color(status)}")
-        ui.label(detail).classes("text-xs ml-auto").style("color:#9a927f")
+        ui.label(detail).classes("text-xs ml-auto").style(f"color:{MUTED}")
+
+
+def _cancel_job(job_id: str) -> None:
+    from ..pipeline.job_manager import get_job_manager
+    ok = get_job_manager().cancel(job_id)
+    ui.notify("Cancellation requested" if ok else "Job is no longer running",
+              type="warning" if ok else "info", position="bottom-right")
+
+
+def retry_job_button(project_id: str, job_id: str, stage: str) -> None:
+    """A real retry that re-submits through the shared job manager."""
+    from ..pipeline.production import ProductionPipeline, PipelineError
+
+    def do_retry() -> None:
+        def job_fn(progress):
+            with get_session() as session:
+                project = session.get(Project, project_id)
+                if project is None:
+                    raise RuntimeError("project not found")
+                pipe = ProductionPipeline(session, progress=progress)
+                fn = getattr(pipe, f"stage_{stage}", None)
+                if fn is None:
+                    raise PipelineError(f"stage {stage} cannot be retried here")
+                return fn(project)
+        get_job_manager().submit(project_id, stage, job_fn)
+        ui.notify("Retry queued", type="info", position="bottom-right")
+
+    ui.button("Retry", icon="restart_alt", on_click=do_retry).props("flat dense size=sm")
 
 
 def start_job(
@@ -161,6 +215,7 @@ def start_job(
             pct = job.progress if job else 0
             message = job.message if job else ""
             error = job.error if job else "job row missing"
+            elapsed = round((job.updated_at - job.created_at).total_seconds(), 1) if job else 0
         if status in (
             JobStatus.COMPLETED.value,
             JobStatus.FAILED.value,
@@ -177,13 +232,14 @@ def start_job(
                 ui.notify(f"{label} failed: {error}", type="negative", timeout=15000, position="bottom-right")
         else:
             holder.get("bar").set_value(pct / 100 if pct else 0.02)
-            holder.get("caption").set_text(f"{message or 'working'} — {pct:.0f}%")
+            holder.get("caption").set_text(f"{message or 'working'} — {pct:.0f}% · {elapsed:.0f}s elapsed")
 
     with ui.dialog().props("persistent") as dialog, ui.card().classes("w-[420px] p-5 gap-3"):
         ui.label(f"{label}…").classes("text-sm font-medium").style(f"color:{INK}")
         holder["bar"] = ui.linear_progress(value=0.02, show_value=False).props("rounded color=amber-8")
-        holder["caption"] = ui.label("queued").classes("text-xs").style("color:#8b8272")
-        with ui.row().classes("w-full justify-end"):
+        holder["caption"] = ui.label("queued").classes("text-xs").style(f"color:{MUTED}")
+        with ui.row().classes("w-full justify-end gap-2"):
+            ui.button("Cancel job", icon="cancel", on_click=lambda: _cancel_job(row.id)).props("flat dense color=negative")
             ui.button("Run in background", on_click=dialog.close).props("flat dense")
     dialog.open()
     holder["timer"] = ui.timer(1.0, poll)
@@ -211,4 +267,4 @@ def empty_state(message: str, hint: str = "") -> None:
         ui.icon("inbox").classes("text-3xl").style("color:#c9c0ad")
         ui.label(message).classes("text-sm").style(f"color:{INK}")
         if hint:
-            ui.label(hint).classes("text-xs text-center").style("color:#9a927f")
+            ui.label(hint).classes("text-xs text-center").style(f"color:{MUTED}")

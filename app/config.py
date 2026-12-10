@@ -19,7 +19,7 @@ def _env_path(name: str, default: Path) -> Path:
 
 PROJECTS_DIR = _env_path("BSVF_PROJECTS_DIR", ROOT / "projects")
 STORAGE_DIR = _env_path("BSVF_STORAGE_DIR", ROOT / "storage")
-ASSETS_DIR = ROOT / "assets"
+ASSETS_DIR = _env_path("BSVF_ASSETS_DIR", ROOT / "assets")
 FONTS_DIR = ASSETS_DIR / "fonts"
 MUSIC_DIR = ASSETS_DIR / "music"
 SFX_DIR = ASSETS_DIR / "sfx"
@@ -47,6 +47,15 @@ class Settings:
     tts_provider: str = field(default_factory=lambda: _env("BSVF_TTS_PROVIDER", "edge").lower())
     tts_voice_male: str = field(default_factory=lambda: _env("BSVF_TTS_VOICE_MALE", "bn-BD-PradeepNeural"))
     tts_voice_female: str = field(default_factory=lambda: _env("BSVF_TTS_VOICE_FEMALE", "bn-BD-NabanitaNeural"))
+
+    # Local open-source TTS (AI4Bharat IndicF5). Never loaded at startup.
+    indicf5_model: str = field(default_factory=lambda: _env("BSVF_INDICF5_MODEL", "ai4bharat/IndicF5"))
+    indicf5_device: str = field(default_factory=lambda: _env("BSVF_INDICF5_DEVICE", "auto").lower())
+    indicf5_cache_dir: str = field(default_factory=lambda: _env("BSVF_INDICF5_CACHE_DIR", ""))
+    indicf5_local_only: bool = field(default_factory=lambda: _env("BSVF_INDICF5_LOCAL_ONLY", "0") == "1")
+    voice_sample_rate: int = field(default_factory=lambda: int(_env("BSVF_VOICE_SAMPLE_RATE", "24000")))
+    voice_batch_size: int = field(default_factory=lambda: int(_env("BSVF_VOICE_BATCH_SIZE", "4")))
+    voice_max_jobs: int = field(default_factory=lambda: int(_env("BSVF_VOICE_MAX_JOBS", "1")))
 
     subtitle_font: str = field(default_factory=lambda: _env("BSVF_SUBTITLE_FONT", "Noto Sans Bengali"))
     ffmpeg: str = field(default_factory=lambda: _env("BSVF_FFMPEG", "ffmpeg"))

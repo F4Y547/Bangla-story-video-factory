@@ -712,6 +712,116 @@ def _render_prose(plan: Plan) -> str:
     return "\n\n".join(paras)
 
 
+_SETTING_VILLAGES = {
+    "rural_bengal": "শিবপুর",
+    "riverside": "চাঁদপুর",
+    "market_town": "রামনগর",
+    "forest_village": "মধুপুর",
+    "school_town": "কল্যাণপুর",
+    "urban": "নরেন্দ্রপুর",
+}
+_TONE_HINTS = {
+    "third_person_storyteller": "তৃতীয় পুরুষের কথকতা",
+    "first_person": "প্রথম পুরুষের কথকতা",
+    "dramatic": "নাটকীয় কথকতা",
+    "light_hearted": "হালকা মজাদার কথকতা",
+}
+_ENDING_LINES = {
+    "happy": "সবাই হেসে হেসে বাড়ি ফিরল, আর সেই দিনটা গ্রামের মনে রইল।",
+    "bittersweet": "সমাধান হল ঠিকই, কিন্তু কিছু কথা মনে রইল নীরবতায়।",
+    "twist": "ঠিক তখনই এক ছোট্ট বিবরণ সবকিছু পাল্টে দিল—সত্যি ছিল আরো কাছে।",
+    "moral": "সেই শিক্ষা সবাই নিজের নিজের মনে নিয়ে গেল।",
+}
+_COMPLEXITY_VISUAL = {
+    "simple": "clean uncluttered framing, one clear action per shot",
+    "standard": "natural layered composition with readable background detail",
+    "intricate": "rich layered composition, multiple simultaneous background details",
+}
+_INTENSITY_VISUAL = {
+    "low": "gentle low-contrast palette, calm pacing",
+    "medium": "balanced warm cinematic contrast",
+    "high": "dramatic high-contrast lighting, urgent pacing",
+}
+
+
+def _apply_creative_knobs(plan: Plan, req: StoryRequest) -> None:
+    """Make every story-creation input visibly affect the offline composition.
+
+    The offline engine is deterministic, but the knobs must not be cosmetic:
+    cast size, beat density, cultural setting, tone, ending and visual language
+    all change the structured plan that downstream stages consume.
+    """
+    # Cultural setting selects the location bank and village name.
+    village = _SETTING_VILLAGES.get(req.cultural_setting, plan.village)
+    if village != plan.village:
+        plan.village = village
+        plan.environments = _build_environments(village)
+        for beat in plan.beats:
+            beat.env = beat.env or "ENV_VILLAGE_ROAD"
+
+    # Number of main characters is a real cap. Roles dropped from the cast lose
+    # their dialogue instead of appearing as invisible speakers in the prompts.
+    if len(plan.characters) > req.num_characters:
+        keep = {c["role"] for c in plan.characters[:req.num_characters]}
+        plan.characters = plan.characters[:req.num_characters]
+        for beat in plan.beats:
+            beat.dialogue = [d for d in beat.dialogue if f"CHAR_{d[0]}" in keep]
+            beat.roles = [r for r in beat.roles if f"CHAR_{r}" in keep]
+
+    # Complexity controls beat density and shot granularity.
+    if req.complexity == "simple":
+        plan.beats = [b for b in plan.beats if not b.optional][:7]
+        for beat in plan.beats:
+            beat.shot_count = min(2, beat.shot_count)
+    elif req.complexity == "intricate":
+        for beat in plan.beats:
+            if beat.kind in ("climax", "challenge", "resolution"):
+                beat.shot_count = 4
+
+    # Visual style, tonal knobs and audience shape the visual/atmosphere text.
+    visual_style = getattr(req, "visual_style", "") or "warm stylized cinematic animation"
+    for beat in plan.beats:
+        beat.visual = (
+            f"{beat.visual}; {visual_style}; "
+            f"{_COMPLEXITY_VISUAL.get(req.complexity, '')}; "
+            f"{_INTENSITY_VISUAL.get(req.emotional_intensity, '')}".rstrip("; ")
+        )
+    tone = _TONE_HINTS.get(req.narrative_style, "")
+    if tone:
+        plan.synopsis = f"{tone}: {plan.synopsis}"
+    if req.humor_level == "high":
+        plan.beats[0].dialogue.append(
+            (plan.beats[0].roles[0] if plan.beats[0].roles else "HERO",
+             "আজ আবার নতুন মজার কাহিনি শোনা যাবে!", "playful")
+        )
+    elif req.humor_level == "low":
+        plan.synopsis = plan.synopsis.replace("হাসির", "জীবনের")
+
+    if req.age_suitability in {"children", "kids"}:
+        plan.beats[-1].dialogue.append(
+            ("ELDER" if any(c["role"] == "ELDER" for c in plan.characters) else plan.characters[0]["role"],
+             "মনে রেখো, সত্য কথা বললে ভয় কম লাগে।", "warm")
+        )
+
+    ending_line = _ENDING_LINES.get(req.ending_type, "")
+    if ending_line:
+        plan.ending = f"{plan.ending.rstrip('। ')}। {ending_line}"
+        plan.beats[-1].narration_bn = f"{plan.beats[-1].narration_bn.rstrip('। ')}। {ending_line}"
+
+    # The idea must shape the story, not just its random seed.
+    idea = req.idea.strip()
+    if idea:
+        snippet = idea.rstrip("। . ")
+        plan.opening_hook = f"{snippet}। {plan.opening_hook}"
+        plan.synopsis = f"{plan.synopsis} গল্পের ভিত্তি: {snippet}।"
+        plan.youtube_description = f"{plan.youtube_description}\nIdea: {snippet}"
+
+    if req.language in {"en", "bilingual"}:
+        plan.youtube_description += "\nEnglish: A Bengali animated story for all ages."
+    if req.title_hint:
+        plan.youtube_description = f"{req.title_hint}\n{plan.youtube_description}"
+
+
 def compose(req: StoryRequest) -> Plan:
     rng = random.Random(_seed_for(req))
     genre = req.genre if req.genre in GENRE_BEATS else GENRE_ALIASES.get(req.genre, "folk_comedy")
@@ -795,6 +905,7 @@ def compose(req: StoryRequest) -> Plan:
         f"গল্পটি ভালো লাগলে লাইক, শেয়ার আর সাবস্ক্রাইব করতে ভুলবেন না।\n\n"
         f"#বাংলাগল্প #BanglaStory #গল্প #{GENRE_LABEL_BN[genre].replace(' ', '')}"
     )
+    _apply_creative_knobs(plan, req)
     return plan
 
 

@@ -42,6 +42,7 @@ class VoiceSegment:
     file_path: Path
     start: float
     end: float
+    voice: str = ""
 
     @property
     def duration(self) -> float:
@@ -70,6 +71,9 @@ class VoiceEngine:
         doc = ScriptDoc.model_validate(script.content_json)
         paths = ProjectPaths(project.id).ensure()
         voice_map = self._voice_map(project.id, doc)
+        prefs = dict(project.settings_json or {})
+        narrator_voice = prefs.get("narrator_voice") or settings.tts_voice_male
+        narrator_rate = prefs.get("narrator_rate") or NARRATION_RATE
 
         specs: list[TTSSpec] = []
         for shot in doc.all_shots():
@@ -79,8 +83,8 @@ class VoiceEngine:
                     TTSSpec(
                         text=shot.narration_bn.strip(),
                         out_path=paths.narration / f"narration_{safe}.wav",
-                        voice=settings.tts_voice_male,
-                        rate=NARRATION_RATE,
+                        voice=narrator_voice,
+                        rate=narrator_rate,
                         kind="narration",
                         shot_key=safe,
                         speaker="NARRATOR",
@@ -88,13 +92,19 @@ class VoiceEngine:
                 )
             for i, line in enumerate(shot.dialogue, start=1):
                 voice_kind = voice_map.get(line.speaker, "male")
+                profile = self._voice_profile(project.id, line.speaker)
+                voice = profile.get("voice") or voice_kind
+                resolved = (
+                    tts.resolve_voice(_VOICE_KIND.get(str(voice), "male"))
+                    if str(voice) in _VOICE_KIND else str(voice)
+                )
                 specs.append(
                     TTSSpec(
                         text=line.text_bn.strip(),
                         out_path=paths.dialogue / f"{line.speaker.lower()}_{safe}_{i:02d}.wav",
-                        voice=tts.resolve_voice(_VOICE_KIND.get(voice_kind, "male")),
-                        rate=DIALOGUE_RATE,
-                        pitch="+30Hz" if voice_kind == "child" else "+0Hz",
+                        voice=resolved,
+                        rate=profile.get("rate") or DIALOGUE_RATE,
+                        pitch=profile.get("pitch") or ("+30Hz" if voice_kind == "child" else "+0Hz"),
                         kind="dialogue",
                         shot_key=safe,
                         speaker=line.speaker,
@@ -195,6 +205,7 @@ class VoiceEngine:
                         file_path=Path(spec.out_path),
                         start=round(start, 3),
                         end=round(end, 3),
+                        voice=spec.voice,
                     )
                 )
                 t = end + LINE_GAP
@@ -238,7 +249,7 @@ class VoiceEngine:
                     text_bn=seg.text_bn,
                     file_path=paths.rel(seg.file_path),
                     provider=settings.tts_provider,
-                    voice=settings.tts_voice_male if seg.kind == "narration" else "",
+                    voice=seg.voice or settings.tts_voice_male,
                     duration=seg.duration,
                     start_time=seg.start,
                     metadata_json={"shot_key": seg.shot_key},
@@ -287,6 +298,14 @@ class VoiceEngine:
             if p.name.startswith("_gap_"):
                 p.unlink(missing_ok=True)
         return track
+
+    def _voice_profile(self, project_id: str, speaker: str) -> dict:
+        """Per-character voice continuity, stored at project level."""
+        from ..models import Character
+        row = self.session.exec(
+            select(Character).where(Character.project_id == project_id, Character.char_key == speaker)
+        ).first()
+        return dict(row.voice_profile or {}) if row else {}
 
     def _voice_map(self, project_id: str, doc: ScriptDoc) -> dict[str, str]:
         from ..models import Character

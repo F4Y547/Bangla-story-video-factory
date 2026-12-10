@@ -19,7 +19,7 @@ from ..paths import ProjectPaths
 
 MAX_CHARS_PER_LINE = 42
 MAX_LINES = 2
-MIN_DURATION = 0.9
+MIN_DURATION = 0.35  # a floor for degenerate files, never a replacement for measured audio
 # Vertical distance between stacked subtitle lines, as a multiple of font size.
 # 1.5 leaves room for the matras that sit above and below Bengali glyphs.
 BENGALI_LINE_HEIGHT = 1.5
@@ -75,6 +75,11 @@ def wrap_bengali(text: str, max_chars: int = MAX_CHARS_PER_LINE, max_lines: int 
                 acc += addition
         if current:
             lines.append(current)
+    # A single word longer than the balanced target must never create an extra
+    # line: keep it whole and append it to the last line instead.
+    if len(lines) > max_lines:
+        extra = " ".join(lines[max_lines - 1:])
+        lines = lines[:max_lines - 1] + [extra]
     return lines
 
 
@@ -103,7 +108,7 @@ def _ass_time(seconds: float) -> str:
 def build_segments(assets: Iterable[AudioAsset]) -> list[SubtitleSegment]:
     segs: list[SubtitleSegment] = []
     for asset in assets:
-        text = (asset.text_bn or "").strip()
+        text = clean_bengali_text(asset.text_bn or "")
         if not text:
             continue
         start = float(asset.start_time or 0.0)
@@ -120,10 +125,15 @@ def build_segments(assets: Iterable[AudioAsset]) -> list[SubtitleSegment]:
     segs.sort(key=lambda s: s.start)
     for i, seg in enumerate(segs, start=1):
         seg.index = i
-    # Prevent overlaps: a subtitle must end before the next one begins.
+    # Prevent overlaps without inventing extra reading time: trim to the next
+    # line's start and, when two lines are extremely close, nudge the later one.
     for i in range(len(segs) - 1):
-        if segs[i].end > segs[i + 1].start:
-            segs[i].end = max(segs[i].start + 0.4, segs[i + 1].start - 0.02)
+        limit = segs[i + 1].start - 0.02
+        if segs[i].end > limit:
+            segs[i].end = round(max(segs[i].start + 0.2, limit), 3)
+        if segs[i].end > segs[i + 1].start - 0.02:
+            segs[i + 1].start = round(segs[i].end + 0.02, 3)
+            segs[i + 1].end = max(segs[i + 1].end, segs[i + 1].start + 0.2)
     return segs
 
 

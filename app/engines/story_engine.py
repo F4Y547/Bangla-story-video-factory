@@ -110,6 +110,10 @@ class StoryEngine:
 
         plan = offline_brain.compose(req)
         data = offline_brain.plan_to_story_dict(plan)
+        if req.mode == "existing" and req.existing_story.strip():
+            # Keep the structured outline from the composer but honour the text
+            # the user supplied for revision.
+            data["body_bn"] = req.existing_story.strip()
         doc = StoryDoc.model_validate(
             {**data, "characters": offline_brain.plan_character_docs(plan)}
         )
@@ -123,7 +127,11 @@ class StoryEngine:
             f"Characters: {req.num_characters}\nComplexity: {req.complexity}\n"
             f"Ending type: {req.ending_type}\nMoral: {req.moral or '(choose a fitting moral)'}\n"
             f"Cultural setting: {req.cultural_setting}\nAudience: {req.age_suitability}\n"
-            f"Produce {max(6, req.target_minutes * 3)} scenes in scene_outline."
+            f"Language: {req.language}\nNarrative style: {req.narrative_style}\n"
+            f"Visual style: {req.visual_style or '(cinematic Bengali village animation)'}\n"
+            f"Title hint: {req.title_hint or '(invent a Bangla title)'}\n"
+            + (f"Rewrite and improve this existing story: {req.existing_story}\n" if req.mode == "existing" and req.existing_story else "")
+            + f"Produce {max(6, req.target_minutes * 3)} scenes in scene_outline."
         )
 
     def _next_version(self, project_id: str) -> int:

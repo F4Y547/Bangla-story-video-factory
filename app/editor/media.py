@@ -62,6 +62,19 @@ def run_ffmpeg(args: Sequence[str], log_path: Optional[Path] = None, timeout: in
     return output
 
 
+def verify_decodable(path: Path | str, seconds: float = 5.0, timeout: int = 90) -> bool:
+    """Decode a short sample to catch truncated or corrupt files ffprobe misses."""
+    try:
+        run_ffmpeg(
+            ["-v", "error", "-i", str(path), "-t", str(seconds), "-f", "null", "-"],
+            timeout=timeout,
+        )
+        return True
+    except MediaError as exc:
+        log.warning("decode check failed for %s: %s", path, exc)
+        return False
+
+
 def _wait_readable(p: Path, timeout: float = 8.0) -> bool:
     """Wait until the OS lets us open the file for reading.
 

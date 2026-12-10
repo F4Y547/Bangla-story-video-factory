@@ -229,7 +229,13 @@ class ScriptEngine:
             else:
                 cam = Camera(shot=shot_size, movement=movement)
 
-            shot_chars = char_keys if s_i < len(plan) else char_keys[:1]
+            # Every speaker in this shot must be present in the shot's character
+            # list, otherwise the prompt engine omits them while still printing
+            # their dialogue. Keep scene order stable and add only missing roles.
+            shot_chars = list(char_keys) if s_i < len(plan) else list(char_keys[:1])
+            for line in shot_dialogue:
+                if line.speaker not in shot_chars:
+                    shot_chars.append(line.speaker)
             shots.append(
                 ShotDoc(
                     shot_id=f"{scene_id}_SHOT_{s_i:03d}",

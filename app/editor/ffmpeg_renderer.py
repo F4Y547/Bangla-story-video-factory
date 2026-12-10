@@ -139,8 +139,24 @@ def _run_ffmpeg_with_progress(
     reader = threading.Thread(target=drain, daemon=True)
     reader.start()
 
+    try:
+        from ..pipeline.job_manager import current_cancel_event  # lazy: avoids a circular import
+        cancel = current_cancel_event()
+    except ImportError:  # pragma: no cover - renderer usable standalone
+        cancel = None
     for line in proc.stdout:
         line = line.strip()
+        if cancel is not None and cancel.is_set():
+            # Cooperative but real: stop the subprocess and leave no half render.
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=10)
+            reader.join(timeout=5)
+            from ..pipeline.job_manager import JobCancelled
+            raise JobCancelled("render cancelled by user")
         if line.startswith("out_time=") and total_duration > 0 and on_progress:
             stamp = line.split("=", 1)[1]
             secs = _parse_hhmmss(stamp)
@@ -288,7 +304,13 @@ def render(
         str(output_path),
     ]
 
-    _run_ffmpeg_with_progress(args, workdir, total, log_path, on_progress)
+    try:
+        _run_ffmpeg_with_progress(args, workdir, total, log_path, on_progress)
+    except Exception as exc:
+        # Never leave a partial file that could be mistaken for a finished render.
+        if exc.__class__.__name__ == "JobCancelled":
+            output_path.unlink(missing_ok=True)
+        raise
 
     if not output_path.exists() or output_path.stat().st_size < 1024:
         raise RenderError("ffmpeg reported success but produced no output file")

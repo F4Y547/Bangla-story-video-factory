@@ -51,6 +51,8 @@ from .components import (
     ACCENT,
     INK,
     LINE,
+    MUTED,
+    PANEL,
     copy_button,
     empty_state,
     page_title,
@@ -68,9 +70,12 @@ TAB_LABELS = [
     ("story", "Story"),
     ("script", "Script"),
     ("characters", "Characters"),
-    ("prompts", "Prompts"),
+    ("environments", "Environments"),
+    ("prompts", "Storyboard"),
     ("flow", "Flow Studio"),
     ("voice", "Voice"),
+    ("subtitles", "Subtitles"),
+    ("audio", "Music & SFX"),
     ("timeline", "Timeline"),
     ("qc", "Quality"),
     ("export", "Export"),
@@ -132,14 +137,33 @@ def register_pages() -> None:
                 ) + len(
                     session.exec(select(Script).where(Script.approval == ApprovalState.PENDING.value)).all()
                 )
+                in_production = len(
+                    session.exec(select(Project).where(Project.status == JobStatus.RUNNING.value)).all()
+                )
 
             with ui.row().classes("w-full gap-3 flex-wrap"):
                 stat_card("Projects", len(projects), "folder_open", "total in library")
                 stat_card("Rendered videos", completed, "movie", "completed MP4 exports")
+                stat_card("In production", in_production, "engineering", "projects being produced")
                 stat_card("Active jobs", get_job_manager().active_count(), "bolt", "running now")
                 stat_card("Failed jobs", failed, "error_outline", "needs attention")
                 stat_card("Pending approvals", pending, "task_alt", "story / script")
                 stat_card("Storage used", _human(_dir_size(PROJECTS_DIR)), "hard_drive", "projects folder")
+
+            section("Quick actions")
+            latest_id = projects[0].id if projects else ""
+            with ui.row().classes("w-full gap-2 flex-wrap"):
+                ui.button("Create New Story", icon="auto_awesome", on_click=lambda: ui.navigate.to("/new")).props("color=amber-8")
+                ui.button("Continue Production", icon="play_arrow",
+                          on_click=lambda: ui.navigate.to(f"/project/{latest_id}?tab=overview")).props("flat dense").set_enabled(bool(latest_id))
+                ui.button("Import Flow Clips", icon="file_upload",
+                          on_click=lambda: ui.navigate.to(f"/project/{latest_id}?tab=flow")).props("flat dense").set_enabled(bool(latest_id))
+                ui.button("Open Video Editor", icon="video_settings",
+                          on_click=lambda: ui.navigate.to(f"/project/{latest_id}?tab=timeline")).props("flat dense").set_enabled(bool(latest_id))
+                ui.button("View Render Queue", icon="queue_play_next",
+                          on_click=lambda: ui.navigate.to(f"/project/{latest_id}?tab=timeline")).props("flat dense").set_enabled(bool(latest_id))
+                ui.button("Open Export Center", icon="ios_share",
+                          on_click=lambda: ui.navigate.to(f"/project/{latest_id}?tab=export")).props("flat dense").set_enabled(bool(latest_id))
 
             section("Recent projects")
             if not projects:
@@ -159,23 +183,45 @@ def register_pages() -> None:
                             ui.label(story.title if story else project.title or "Untitled project").classes(
                                 "bn text-sm font-medium"
                             ).style(f"color:{INK}")
-                            ui.label(project.idea or "—").classes("text-xs line-clamp-2").style("color:#8b8272")
+                            ui.label(project.idea or "—").classes("text-xs line-clamp-2").style(f"color:{MUTED}")
                             ui.linear_progress(value=progress / 100, show_value=False).props("rounded color=amber-8")
                             with ui.row().classes("items-center gap-2 text-[11px]"):
-                                ui.label(f"{progress:.0f}% complete").style("color:#8b8272")
-                                ui.label(f"· {shots} shots").style("color:#8b8272")
+                                ui.label(f"{progress:.0f}% complete").style(f"color:{MUTED}")
+                                ui.label(f"· {shots} shots").style(f"color:{MUTED}")
                                 ui.badge(project.status, color="grey-7").props("outline")
 
+            with ui.card().classes("studio-card p-5 gap-3"):
+                section("Production pipeline", "real stage completion from the latest project")
+                if latest_id:
+                    with get_session() as session:
+                        stages = checkpoint_status(session, latest_id)
+                    with ui.row().classes("w-full gap-2 flex-wrap"):
+                        for name in [*STAGE_ORDER, "export"]:
+                            status = stages.get(name, "PENDING")
+                            with ui.column().classes("items-center gap-1 min-w-[92px]"):
+                                ui.element("span").classes("stage-dot").style(
+                                    f"background:{stage_color(status)}; width:14px; height:14px"
+                                )
+                                ui.label(name.replace("_", " ").title()).classes("text-[11px]").style(f"color:{INK}")
+                                ui.label(status).classes("text-[10px]").style(f"color:{stage_color(status)}")
+                else:
+                    ui.label("Create a project to see its real stage progress.").classes("text-xs").style(f"color:{MUTED}")
+                ui.label(
+                    "Google Flow has no public automation API. Prompts and references are prepared here; "
+                    "clips are generated by you in Flow and imported back."
+                ).classes("text-xs").style(f"color:{MUTED}")
+
             with ui.card().classes("studio-card p-5 gap-2"):
-                section("How the pipeline works")
-                ui.label(
-                    "Story → Script → Characters → Prompts → Flow package → Clip import → Voice → "
-                    "Subtitles → Timeline → Render → Quality control"
-                ).classes("text-sm").style("color:#5d5647")
-                ui.label(
-                    "Google Flow has no public automation API. This app prepares the prompts and references, "
-                    "you generate the clips in Flow, then import the downloads back in."
-                ).classes("text-xs").style("color:#8b8272")
+                section("System health")
+                from ..services import system_service
+                with get_session() as session:
+                    health = system_service.health(session)
+                with ui.row().classes("w-full gap-2 flex-wrap"):
+                    for check in health["checks"]:
+                        ui.badge(
+                            f"{check['name']}: {'OK' if check['ok'] else '—'}",
+                            color="green-8" if check["ok"] else "orange-9",
+                        ).props("outline")
 
     # ==================================================================
     @ui.page("/new")
@@ -213,7 +259,7 @@ def register_pages() -> None:
                 ui.label(
                     "Story writing uses the deterministic local composer. Set GEMINI_API_KEY and "
                     "BSVF_LLM_PROVIDER=gemini in .env to use an LLM instead."
-                ).classes("text-[11px]").style("color:#9a927f")
+                ).classes("text-[11px]").style(f"color:{MUTED}")
 
                 def create() -> None:
                     text = (idea.value or "").strip()
@@ -255,39 +301,35 @@ def register_pages() -> None:
     # ==================================================================
     @ui.page("/projects")
     def library(request: Request) -> None:
+        from ..services import project_service
+        from .studios import library_controls, project_row_actions, restore_controls
         with shell("/projects"):
-            page_title("Story library", "All production projects on this machine.")
-            with get_session() as session:
-                projects = session.exec(select(Project).order_by(Project.created_at.desc())).all()
-                rows = []
-                for project in projects:
-                    story = story_engine.latest_story(session, project.id)
-                    shots = len(session.exec(select(Shot).where(Shot.project_id == project.id)).all())
-                    rows.append(
-                        {
-                            "title": story.title if story else (project.title or "Untitled"),
-                            "idea": project.idea,
-                            "genre": project.genre,
-                            "shots": shots,
-                            "progress": f"{project_progress(session, project.id):.0f}%",
-                            "status": project.status,
-                            "id": project.id,
-                        }
-                    )
-            if not rows:
-                empty_state("Nothing in the library yet", "Create your first story.")
-            else:
-                for row in rows:
-                    with ui.card().classes("studio-card p-4 w-full gap-1 cursor-pointer").on(
-                        "click", lambda pid=row["id"]: ui.navigate.to(f"/project/{pid}")
-                    ):
-                        with ui.row().classes("w-full items-center justify-between"):
-                            ui.label(row["title"]).classes("bn text-sm font-medium").style(f"color:{INK}")
-                            with ui.row().classes("gap-2 items-center"):
-                                ui.label(row["progress"]).classes("text-xs").style("color:#8b8272")
-                                ui.badge(row["status"], color="grey-7").props("outline")
-                        ui.label(f"{row['idea'] or '—'}").classes("text-xs").style("color:#8b8272")
-                        ui.label(f"{row['genre']} · {row['shots']} shots").classes("text-[11px]").style("color:#a49b88")
+            page_title("Story library", "Search, duplicate, archive, back up and restore projects.")
+            holder = ui.column().classes("w-full gap-3")
+
+            def render(search: str = "", status: str = "", sort: str = "updated_at") -> None:
+                holder.clear()
+                with holder:
+                    library_controls(lambda s, st, so: render(s, st, so))
+                    with get_session() as session:
+                        result = project_service.list_projects(session, search=search, status=status, sort=sort)
+                    if not result["items"]:
+                        empty_state("No matching projects", "Create your first story.")
+                        return
+                    for row in result["items"]:
+                        with get_session() as session:
+                            project = session.get(Project, row["id"])
+                            shots = len(session.exec(select(Shot).where(Shot.project_id == row["id"])).all())
+                        with ui.card().classes("studio-card p-4 w-full gap-1"):
+                            with ui.row().classes("w-full items-center justify-between"):
+                                ui.label(row["title"] or "Untitled").classes("bn text-sm font-medium").style(f"color:{INK}")
+                                with ui.row().classes("gap-2 items-center"):
+                                    ui.label(f"{row['stage']} · {shots} shots").classes("text-xs").style(f"color:{MUTED}")
+                                    ui.badge(row["status"], color="grey-7").props("outline")
+                            ui.label((project.idea if project else "") or "—").classes("text-xs").style(f"color:{MUTED}")
+                            project_row_actions(row, lambda s, st, so: render(s, st, so))
+                    restore_controls()
+            render()
 
     # ==================================================================
     @ui.page("/project/{project_id}")
@@ -311,12 +353,12 @@ def register_pages() -> None:
                     ui.label(title).classes("bn text-2xl font-semibold").style(f"color:{INK}")
                     ui.label(
                         f"{project.genre} · target {project.target_minutes} min · {EXPORT_PROFILES.get(project.export_profile, {}).get('label', project.export_profile)}"
-                    ).classes("text-xs").style("color:#8b8272")
+                    ).classes("text-xs").style(f"color:{MUTED}")
                 with ui.column().classes("items-end gap-1 w-64"):
                     ui.linear_progress(value=progress / 100, show_value=False).props("rounded color=amber-8").classes("w-full")
                     ui.label(f"{progress:.0f}% · {sum(1 for s in STAGE_ORDER if stages.get(s) == 'COMPLETED')}/{len(STAGE_ORDER)} stages").classes(
                         "text-[11px]"
-                    ).style("color:#8b8272")
+                    ).style(f"color:{MUTED}")
 
             tabs = ui.tabs().classes("w-full").style(f"background:transparent;color:{INK}")
             with tabs:
@@ -334,12 +376,24 @@ def register_pages() -> None:
                     _tab_script(project_id)
                 with ui.tab_panel("characters"):
                     _tab_characters(project_id)
+                with ui.tab_panel("environments"):
+                    from .studios import environment_studio
+                    environment_studio(project_id)
                 with ui.tab_panel("prompts"):
                     _tab_prompts(project_id)
                 with ui.tab_panel("flow"):
                     _tab_flow(project_id)
                 with ui.tab_panel("voice"):
                     _tab_voice(project_id)
+                    from .studios import veo_status_panel, voice_settings
+                    voice_settings(project_id)
+                    veo_status_panel(project_id)
+                with ui.tab_panel("subtitles"):
+                    from .studios import subtitle_studio
+                    subtitle_studio(project_id)
+                with ui.tab_panel("audio"):
+                    from .studios import audio_library_studio
+                    audio_library_studio(project_id)
                 with ui.tab_panel("timeline"):
                     _tab_timeline(project_id, project)
                 with ui.tab_panel("qc"):
@@ -365,7 +419,7 @@ def register_pages() -> None:
                 rows = [
                     ("Story / script LLM", "Gemini" if llm else "Local deterministic composer", bool(llm)),
                     ("Text to speech", "Edge neural TTS (bn-BD)" if tts else "Not available", bool(tts)),
-                    ("Video generation", "Google Flow (assisted, browser)", True),
+                    ("Video generation", "Google Flow (assisted) — no automation; optional official Veo API", True),
                     ("Renderer", "FFmpeg " + _ffmpeg_version(), True),
                 ]
                 for label, value, ok in rows:
@@ -377,7 +431,7 @@ def register_pages() -> None:
                             ui.icon("check_circle" if ok else "remove_circle").classes("text-base").style(
                                 f"color:{'#3f7d4e' if ok else '#b0442f'}"
                             )
-                            ui.label(value).classes("text-xs").style("color:#7b7364")
+                            ui.label(value).classes("text-xs").style(f"color:{MUTED}")
 
                 ui.label("Environment variables").classes("text-xs font-medium mt-2").style(f"color:{INK}")
                 ui.code(
@@ -394,25 +448,40 @@ def register_pages() -> None:
                         icon="restart_alt",
                         on_click=lambda: _recover_jobs(),
                     ).props("outline")
-                    ui.button("Clear render work folder", icon="cleaning_services", on_click=lambda: _clear_work()).props(
-                        "outline"
-                    )
+                    def confirm_clear() -> None:
+                        with ui.dialog() as dialog, ui.card().classes("studio-card p-5 gap-3"):
+                            ui.label("Delete temporary render files?").classes("text-sm")
+                            ui.label("Only intermediate work folders are removed; finished exports are kept.").classes("text-xs").style(f"color:{MUTED}")
+                            with ui.row().classes("justify-end gap-2"):
+                                ui.button("Cancel", on_click=dialog.close).props("flat dense")
+                                ui.button("Delete temporary files", color="negative", on_click=lambda: (_clear_work(), dialog.close())).props("flat dense")
+                        dialog.open()
+                    ui.button("Clear render work folder", icon="cleaning_services", on_click=confirm_clear).props("outline")
                 ui.label(f"Storage used by projects: {_human(_dir_size(PROJECTS_DIR))}").classes("text-xs").style(
-                    "color:#8b8272"
+                    f"color:{MUTED}"
                 )
 
             with ui.card().classes("studio-card p-5 w-full gap-2"):
                 section("Recent jobs")
                 if not jobs:
-                    ui.label("No jobs yet").classes("text-xs").style("color:#8b8272")
+                    ui.label("No jobs yet").classes("text-xs").style(f"color:{MUTED}")
                 for job in jobs:
                     with ui.row().classes("w-full items-center gap-3 border-b py-1.5").style(f"border-color:{LINE}"):
                         ui.label(job.stage).classes("text-xs w-28").style(f"color:{INK}")
                         ui.label(job.status).classes("text-[11px] font-mono").style(f"color:{stage_color(job.status)}")
-                        ui.label(f"{job.progress:.0f}%").classes("text-[11px]").style("color:#8b8272")
-                        ui.label((job.error or job.message)[:90]).classes("text-[11px] truncate flex-1").style(
-                            "color:#a49b88"
-                        )
+                        ui.label(f"{job.progress:.0f}%").classes("text-[11px]").style(f"color:{MUTED}")
+                        ui.label((job.error or job.message)[:90]).classes("text-[11px] truncate flex-1").style(f"color:{MUTED}")
+                        if job.status in (JobStatus.QUEUED.value, JobStatus.RUNNING.value):
+                            from .components import _cancel_job
+                            ui.button("Cancel", icon="cancel", dense=True,
+                                      on_click=lambda jid=job.id: _cancel_job(jid)).props("flat dense size=sm")
+                        elif job.status == JobStatus.FAILED.value:
+                            from .components import retry_job_button
+                            retry_job_button(job.project_id, job.id, job.stage)
+
+            with ui.card().classes("studio-card p-5 w-full gap-2"):
+                from .studios import health_panel
+                health_panel()
 
 
 # ======================================================================
@@ -559,49 +628,47 @@ def _tab_story(project_id: str) -> None:
         with ui.row().classes("items-center gap-2"):
             ui.label(f"Version {story.version}").classes("text-sm font-medium").style(f"color:{INK}")
             ui.badge(story.approval, color="green-7" if story.approval == "APPROVED" else "amber-8").props("outline")
-            ui.label(f"{story.provider} / {story.model}").classes("text-[11px]").style("color:#9a927f")
+            ui.label(f"{story.provider} / {story.model}").classes("text-[11px]").style(f"color:{MUTED}")
         with ui.row().classes("gap-2"):
             def approve() -> None:
+                from ..services import story_service
                 with get_session() as session:
-                    row = session.get(Story, story.id)
-                    row.approval = ApprovalState.APPROVED.value
-                    row.approved_at = None
-                    session.add(row)
+                    story_service.approve(session, story.id)
                 ui.notify("Story approved", type="positive")
                 ui.navigate.to(f"/project/{project_id}?tab=story&t={int(time.time())}")
 
             ui.button("Approve story", icon="task_alt", on_click=approve).props("unelevated color=green-7")
 
     with ui.card().classes("studio-card p-5 w-full gap-3"):
-        ui.label("Title").classes("text-xs").style("color:#8b8272")
+        ui.label("Title").classes("text-xs").style(f"color:{MUTED}")
         title_input = ui.input(value=story.title).classes("w-full bn").props("outlined")
-        ui.label("Synopsis").classes("text-xs").style("color:#8b8272")
+        ui.label("Synopsis").classes("text-xs").style(f"color:{MUTED}")
         synopsis = ui.textarea(value=story.synopsis).classes("w-full bn").props("outlined autogrow")
-        ui.label("Full story (Bangla)").classes("text-xs").style("color:#8b8272")
+        ui.label("Full story (Bangla)").classes("text-xs").style(f"color:{MUTED}")
         body = ui.textarea(value=story.body_bn).classes("w-full bn").props("outlined autogrow").style("min-height:320px")
         with ui.row().classes("w-full gap-3"):
             with ui.column().classes("flex-1 gap-1"):
-                ui.label("Moral").classes("text-xs").style("color:#8b8272")
+                ui.label("Moral").classes("text-xs").style(f"color:{MUTED}")
                 moral = ui.textarea(value=story.moral).classes("w-full bn").props("outlined autogrow")
             with ui.column().classes("flex-1 gap-1"):
-                ui.label("YouTube description").classes("text-xs").style("color:#8b8272")
+                ui.label("YouTube description").classes("text-xs").style(f"color:{MUTED}")
                 yt = ui.textarea(value=story.youtube_description).classes("w-full bn").props("outlined autogrow")
 
         def save() -> None:
+            from ..services import story_service
             with get_session() as session:
-                row = session.get(Story, story.id)
-                row.title = title_input.value or row.title
-                row.synopsis = synopsis.value or ""
-                row.body_bn = body.value or ""
-                row.moral = moral.value or ""
-                row.youtube_description = yt.value or ""
-                row.approval = ApprovalState.DRAFT.value
-                session.add(row)
+                story_service.edit(session, story.id, {
+                    "title": title_input.value or story.title,
+                    "synopsis": synopsis.value or "",
+                    "body_bn": body.value or "",
+                    "moral": moral.value or "",
+                    "youtube_description": yt.value or "",
+                })
                 project = session.get(Project, project_id)
                 if project and not project.title:
-                    project.title = row.title
+                    project.title = title_input.value or project.title
                     session.add(project)
-            ui.notify("Saved (approval reset to draft)", type="positive")
+            ui.notify("Saved as a new draft (approved versions are preserved)", type="positive")
             ui.navigate.to(f"/project/{project_id}?tab=story&t={int(time.time())}")
 
         with ui.row().classes("justify-end w-full"):
@@ -612,9 +679,12 @@ def _tab_story(project_id: str) -> None:
             section("Version history")
             for old in stories[1:]:
                 with ui.row().classes("w-full items-center gap-3 py-1 border-b").style(f"border-color:{LINE}"):
-                    ui.label(f"v{old.version}").classes("text-xs font-mono w-10").style("color:#8b8272")
+                    ui.label(f"v{old.version}").classes("text-xs font-mono w-10").style(f"color:{MUTED}")
                     ui.label(old.title).classes("bn text-xs flex-1").style(f"color:{INK}")
-                    ui.label(old.approval).classes("text-[10px]").style("color:#9a927f")
+                    ui.label(old.approval).classes("text-[10px]").style(f"color:{MUTED}")
+
+    from .studios import story_actions_with_project
+    story_actions_with_project(project_id)
 
 
 def _tab_script(project_id: str) -> None:
@@ -631,12 +701,11 @@ def _tab_script(project_id: str) -> None:
             ui.badge(script.approval, color="green-7" if script.approval == "APPROVED" else "amber-8").props("outline")
             ui.label(f"{len(doc.scenes)} scenes · {len(doc.all_shots())} shots · {doc.total_duration/60:.1f} min").classes(
                 "text-xs"
-            ).style("color:#8b8272")
+            ).style(f"color:{MUTED}")
         def approve() -> None:
+            from ..services import script_service
             with get_session() as session:
-                row = session.get(Script, script.id)
-                row.approval = ApprovalState.APPROVED.value
-                session.add(row)
+                script_service.approve(session, script.id)
             ui.notify("Script approved", type="positive")
             ui.navigate.to(f"/project/{project_id}?tab=script&t={int(time.time())}")
 
@@ -649,7 +718,7 @@ def _tab_script(project_id: str) -> None:
         ).classes("w-full studio-card").style(f"border:1px solid {LINE}"):
             ui.label(f"{scene.location} · {scene.time_of_day} · {', '.join(scene.characters)}").classes(
                 "text-[11px]"
-            ).style("color:#8b8272")
+            ).style(f"color:{MUTED}")
             if scene.narration_bn:
                 ui.label(scene.narration_bn).classes("bn text-sm mt-1").style(f"color:{INK}")
             for line in scene.dialogue:
@@ -657,14 +726,17 @@ def _tab_script(project_id: str) -> None:
             with ui.row().classes("w-full gap-2 mt-2 flex-wrap"):
                 for shot in scene.shots:
                     with ui.card().classes("p-2 gap-1 flex-1 min-w-[180px]").style(f"border:1px solid {LINE}"):
-                        ui.label(shot.shot_id).classes("text-[10px] font-mono").style("color:#9a927f")
+                        ui.label(shot.shot_id).classes("text-[10px] font-mono").style(f"color:{MUTED}")
                         ui.label(f"{shot.duration_seconds:.1f}s · {shot.camera.shot} / {shot.camera.movement}").classes(
                             "text-[10px]"
-                        ).style("color:#8b8272")
+                        ).style(f"color:{MUTED}")
                         if shot.narration_bn:
                             ui.label(shot.narration_bn[:90] + ("…" if len(shot.narration_bn) > 90 else "")).classes(
                                 "bn text-[11px]"
                             ).style(f"color:{INK}")
+
+    from .studios import script_editor
+    script_editor(project_id)
 
 
 def _tab_characters(project_id: str) -> None:
@@ -687,10 +759,10 @@ def _tab_characters(project_id: str) -> None:
                 with ui.row().classes("w-full items-center justify-between"):
                     with ui.column().classes("gap-0"):
                         ui.label(char.name).classes("text-sm font-medium").style(f"color:{INK}")
-                        ui.label(char.name_bn).classes("bn text-xs").style("color:#8b8272")
+                        ui.label(char.name_bn).classes("bn text-xs").style(f"color:{MUTED}")
                     ui.badge(char.char_key, color="grey-7").props("outline")
-                ui.label(f"{char.age_appearance} · {char.body_type}").classes("text-[11px]").style("color:#7b7364")
-                ui.label(char.outfit).classes("text-[11px]").style("color:#7b7364")
+                ui.label(f"{char.age_appearance} · {char.body_type}").classes("text-[11px]").style(f"color:{MUTED}")
+                ui.label(char.outfit).classes("text-[11px]").style(f"color:{MUTED}")
                 refs = assets_by_char.get(char.id, [])
                 ui.label(f"{len(refs)} reference image(s)").classes("text-[11px]").style(
                     f"color:{'#3f7d4e' if refs else '#b0442f'}"
@@ -703,7 +775,7 @@ def _tab_characters(project_id: str) -> None:
                     for atype in ("front", "side", "full_body", "expression"):
                         text = character_engine.character_reference_prompt(char, atype)
                         with ui.row().classes("w-full items-center justify-between"):
-                            ui.label(atype).classes("text-[11px] w-20").style("color:#8b8272")
+                            ui.label(atype).classes("text-[11px] w-20").style(f"color:{MUTED}")
                             copy_button(text, "Copy prompt")
                         ui.label(text[:160] + "…").classes("text-[10px] mb-2").style("color:#a49b88")
 
@@ -730,9 +802,12 @@ def _tab_characters(project_id: str) -> None:
         for env in envs:
             with ui.card().classes("studio-card p-4 gap-1"):
                 ui.label(env.name).classes("text-sm font-medium").style(f"color:{INK}")
-                ui.label(env.name_bn).classes("bn text-xs").style("color:#8b8272")
-                ui.label(env.description).classes("text-[11px]").style("color:#7b7364")
+                ui.label(env.name_bn).classes("bn text-xs").style(f"color:{MUTED}")
+                ui.label(env.description).classes("text-[11px]").style(f"color:{MUTED}")
                 ui.label(f"Props: {', '.join(env.props)}").classes("text-[11px]").style("color:#a49b88")
+
+    from .studios import character_studio
+    character_studio(project_id)
 
 
 def _tab_prompts(project_id: str) -> None:
@@ -760,14 +835,14 @@ def _tab_prompts(project_id: str) -> None:
             ).props("flat dense color=amber-9")
         ui.label(
             "A panel records composition, camera, lighting and the still-image prompt for each shot. "
-            "Attach a rendered frame if you want one."
-        ).classes("text-[11px]").style("color:#8b8272")
+            "Generate the still in Flow and import it as a character or environment reference."
+        ).classes("text-[11px]").style(f"color:{MUTED}")
         if panels:
             ui.link("Open storyboard sheet", f"/media/{project_id}/storyboard/STORYBOARD.md", new_tab=True).classes(
                 "text-[11px]"
             )
 
-    ui.label(f"{len(prompts)} shot prompts · versioned, one per shot").classes("text-xs mt-1").style("color:#8b8272")
+    ui.label(f"{len(prompts)} shot prompts · versioned, one per shot").classes("text-xs mt-1").style(f"color:{MUTED}")
 
     for prompt in prompts:
         notes = f" · {len(prompt.validation_notes)} note(s)" if prompt.validation_notes else ""
@@ -781,26 +856,28 @@ def _tab_prompts(project_id: str) -> None:
             panel = panel_map.get(prompt.shot_key)
             if panel:
                 with ui.row().classes("w-full items-center gap-3 mb-2"):
-                    ui.label(f"panel {panel.panel_order:02d}").classes("text-[10px] font-mono").style("color:#9a927f")
-                    ui.label(panel.camera_angle).classes("text-[10px]").style("color:#9a927f")
-                    ui.label(f"{panel.duration_seconds:.1f}s").classes("text-[10px]").style("color:#9a927f")
+                    ui.label(f"panel {panel.panel_order:02d}").classes("text-[10px] font-mono").style(f"color:{MUTED}")
+                    ui.label(panel.camera_angle).classes("text-[10px]").style(f"color:{MUTED}")
+                    ui.label(f"{panel.duration_seconds:.1f}s").classes("text-[10px]").style(f"color:{MUTED}")
                     copy_button(panel.image_prompt, "Copy panel prompt")
                 ui.label(panel.composition).classes("text-[10px] mb-2").style("color:#a49b88")
-            ui.label("Positive prompt").classes("text-[11px] font-medium").style("color:#8b8272")
+            ui.label("Positive prompt").classes("text-[11px] font-medium").style(f"color:{MUTED}")
             ui.label(prompt.positive).classes("prompt-box p-3 rounded").style("background:#f7f4ec")
-            ui.label("Negative / AVOID").classes("text-[11px] font-medium mt-2").style("color:#8b8272")
+            ui.label("Negative / AVOID").classes("text-[11px] font-medium mt-2").style(f"color:{MUTED}")
             ui.label(prompt.negative).classes("text-[11px]").style("color:#7a3b2e")
             if prompt.validation_notes:
-                ui.label("Validation notes").classes("text-[11px] font-medium mt-2").style("color:#8b8272")
+                ui.label("Validation notes").classes("text-[11px] font-medium mt-2").style(f"color:{MUTED}")
                 for note in prompt.validation_notes:
                     ui.label(f"· {note}").classes("text-[11px]").style("color:#b0442f")
 
 
 def _tab_flow(project_id: str) -> None:
     with get_session() as session:
-        coverage = ClipManager(session).clip_coverage(
-            session.get(Project, project_id) or Project(id=project_id, slug="x", title="")
-        )
+        project = session.get(Project, project_id)
+        if project is None:
+            empty_state("Project not found")
+            return
+        coverage = ClipManager(session).clip_coverage(project)
         assets = session.exec(
             select(VideoAsset).where(VideoAsset.project_id == project_id).order_by(VideoAsset.shot_key)
         ).all()
@@ -811,7 +888,7 @@ def _tab_flow(project_id: str) -> None:
         ui.label(
             "Writes one prompt file per shot, a printable HTML checklist, the CSV manifest and the character "
             "references. Google Flow has no public API, so you run these by hand."
-        ).classes("text-xs").style("color:#7b7364")
+        ).classes("text-xs").style(f"color:{MUTED}")
         with ui.row().classes("gap-2 items-center"):
             ui.button(
                 "Export package",
@@ -835,7 +912,7 @@ def _tab_flow(project_id: str) -> None:
         ui.label(
             "Rename each download to SCENE_001_SHOT_001_take1.mp4 so it can be matched automatically. "
             "Files are probed before import; broken or audio-only files are rejected."
-        ).classes("text-xs").style("color:#7b7364")
+        ).classes("text-xs").style(f"color:{MUTED}")
 
         async def handle_upload(e) -> None:
             paths = ProjectPaths(project_id).ensure()
@@ -875,9 +952,9 @@ def _tab_flow(project_id: str) -> None:
             for asset in assets:
                 with ui.row().classes("w-full items-center gap-3 border-b py-1.5").style(f"border-color:{LINE}"):
                     ui.label(asset.shot_key).classes("text-[11px] font-mono w-40").style(f"color:{INK}")
-                    ui.label(f"take {asset.take}").classes("text-[11px] w-16").style("color:#8b8272")
+                    ui.label(f"take {asset.take}").classes("text-[11px] w-16").style(f"color:{MUTED}")
                     ui.label(f"{asset.duration:.1f}s · {asset.width}x{asset.height}").classes("text-[11px] w-40").style(
-                        "color:#8b8272"
+                        f"color:{MUTED}"
                     )
                     ui.label(asset.source).classes("text-[10px] w-24").style(
                         "color:#b0442f" if asset.source == "fixture" else "#3f7d4e"
@@ -897,6 +974,7 @@ def _tab_flow(project_id: str) -> None:
 
 
 def _tab_voice(project_id: str) -> None:
+    ui.link("Open Bangla Cartoon Voice Studio", "/voice-studio", new_tab=True).classes("text-sm text-weight-medium")
     with get_session() as session:
         audio = session.exec(
             select(AudioAsset).where(AudioAsset.project_id == project_id).order_by(AudioAsset.start_time)
@@ -908,7 +986,7 @@ def _tab_voice(project_id: str) -> None:
         tts = get_tts()
         ui.label(
             f"Provider: {'Edge neural TTS (bn-BD)' if tts else 'unavailable'} · narrator {settings.tts_voice_male}"
-        ).classes("text-xs").style("color:#7b7364")
+        ).classes("text-xs").style(f"color:{MUTED}")
         ui.button(
             "Generate voice",
             icon="record_voice_over",
@@ -922,9 +1000,9 @@ def _tab_voice(project_id: str) -> None:
         section("Lines", f"{len(audio)} segments")
         for asset in audio[:80]:
             with ui.row().classes("w-full items-center gap-3 border-b py-1.5").style(f"border-color:{LINE}"):
-                ui.label(f"{asset.start_time:6.2f}s").classes("text-[11px] font-mono w-16").style("color:#8b8272")
-                ui.label(asset.kind).classes("text-[10px] w-16").style("color:#9a927f")
-                ui.label(asset.speaker or "—").classes("text-[10px] w-24").style("color:#9a927f")
+                ui.label(f"{asset.start_time:6.2f}s").classes("text-[11px] font-mono w-16").style(f"color:{MUTED}")
+                ui.label(asset.kind).classes("text-[10px] w-16").style(f"color:{MUTED}")
+                ui.label(asset.speaker or "—").classes("text-[10px] w-24").style(f"color:{MUTED}")
                 ui.label(asset.text_bn[:70] + ("…" if len(asset.text_bn) > 70 else "")).classes(
                     "bn text-[11px] flex-1"
                 ).style(f"color:{INK}")
@@ -991,7 +1069,7 @@ def _tab_timeline(project_id: str, project: Project) -> None:
             ).props("outline")
 
         if sub:
-            ui.label(f"Subtitles: {len(sub.segments_json)} segments").classes("text-xs").style("color:#7b7364")
+            ui.label(f"Subtitles: {len(sub.segments_json)} segments").classes("text-xs").style(f"color:{MUTED}")
             with ui.row().classes("gap-3"):
                 ui.link("SRT", f"/media/{sub.srt_path}", new_tab=True).classes("text-xs")
                 ui.link("ASS", f"/media/{sub.ass_path}", new_tab=True).classes("text-xs")
@@ -1004,18 +1082,18 @@ def _tab_timeline(project_id: str, project: Project) -> None:
                 ui.label(clip["shot_key"]).classes("text-[11px] font-mono w-40").style(f"color:{INK}")
                 ui.label(f"{clip['start']:6.2f} → {clip['start'] + clip['duration']:6.2f}s").classes(
                     "text-[11px] font-mono w-40"
-                ).style("color:#8b8272")
-                ui.label(f"{clip['duration']:.2f}s").classes("text-[11px]").style("color:#8b8272")
+                ).style(f"color:{MUTED}")
+                ui.label(f"{clip['duration']:.2f}s").classes("text-[11px]").style(f"color:{MUTED}")
                 ui.label(clip.get("transition", "")).classes("text-[10px] ml-auto").style("color:#a49b88")
 
     if renders:
         section("Render history")
         for job in renders[:8]:
             with ui.row().classes("w-full items-center gap-3 border-b py-1").style(f"border-color:{LINE}"):
-                ui.label(job.created_at.strftime("%d %b %H:%M")).classes("text-[11px] w-32").style("color:#8b8272")
+                ui.label(job.created_at.strftime("%d %b %H:%M")).classes("text-[11px] w-32").style(f"color:{MUTED}")
                 ui.label(job.export_profile).classes("text-[11px] w-40").style(f"color:{INK}")
                 ui.label(job.status).classes("text-[11px] font-mono").style(f"color:{stage_color(job.status)}")
-                ui.label(f"{job.progress:.0f}%").classes("text-[11px]").style("color:#8b8272")
+                ui.label(f"{job.progress:.0f}%").classes("text-[11px]").style(f"color:{MUTED}")
                 if job.output_path:
                     ui.link("open", project_media_url(job.output_path), new_tab=True).classes("text-[11px]")
 
@@ -1035,7 +1113,7 @@ def _tab_qc(project_id: str) -> None:
         ).props("unelevated color=amber-9")
 
         if report is None:
-            ui.label("No report yet.").classes("text-xs").style("color:#8b8272")
+            ui.label("No report yet.").classes("text-xs").style(f"color:{MUTED}")
             return
 
         with ui.row().classes("gap-3 flex-wrap"):
@@ -1056,7 +1134,7 @@ def _tab_qc(project_id: str) -> None:
                 with ui.row().classes("w-full items-start gap-2 py-0.5"):
                     ui.icon("circle" if group != "Passed" else "check").classes("text-[8px] mt-1").style(f"color:{colour}")
                     ui.label(item["check"]).classes("text-[11px] w-40").style(f"color:{INK}")
-                    ui.label(item["detail"]).classes("text-[11px] flex-1").style("color:#7b7364")
+                    ui.label(item["detail"]).classes("text-[11px] flex-1").style(f"color:{MUTED}")
 
 
 def _tab_export(project_id: str, project: Project) -> None:
@@ -1092,32 +1170,42 @@ def _tab_export(project_id: str, project: Project) -> None:
         section("YouTube metadata")
         with ui.row().classes("w-full gap-4"):
             with ui.column().classes("flex-1 gap-1"):
-                ui.label("Title").classes("text-[11px]").style("color:#8b8272")
+                ui.label("Title").classes("text-[11px]").style(f"color:{MUTED}")
                 ui.label(metadata["title_bn"]).classes("bn text-sm").style(f"color:{INK}")
-                ui.label("Tags").classes("text-[11px] mt-2").style("color:#8b8272")
-                ui.label(", ".join(metadata["tags"])).classes("text-xs").style("color:#7b7364")
-                ui.label("Hashtags").classes("text-[11px] mt-2").style("color:#8b8272")
-                ui.label(" ".join(metadata["hashtags"])).classes("text-xs").style("color:#7b7364")
+                ui.label("Tags").classes("text-[11px] mt-2").style(f"color:{MUTED}")
+                ui.label(", ".join(metadata["tags"])).classes("text-xs").style(f"color:{MUTED}")
+                ui.label("Hashtags").classes("text-[11px] mt-2").style(f"color:{MUTED}")
+                ui.label(" ".join(metadata["hashtags"])).classes("text-xs").style(f"color:{MUTED}")
             with ui.column().classes("flex-1 gap-1"):
-                ui.label("Description").classes("text-[11px]").style("color:#8b8272")
-                ui.label(metadata["description"]).classes("bn text-xs whitespace-pre-wrap").style("color:#7b7364")
+                ui.label("Description").classes("text-[11px]").style(f"color:{MUTED}")
+                ui.label(metadata["description"]).classes("bn text-xs whitespace-pre-wrap").style(f"color:{MUTED}")
                 copy_button(metadata["description"], "Copy description")
 
-        def save_meta() -> None:
-            ui.notify("Metadata is regenerated from the story each export", type="info")
-
     with ui.card().classes("studio-card p-5 w-full gap-2"):
-        section("Publishing checklist")
-        for line in (
+        section("Publishing checklist", "saved with the project — manual upload is your step")
+        steps = (
             "Upload the MP4",
             "Paste the Bengali description",
             "Upload subtitles_bn.srt as Bengali subtitles",
             "Set thumbnail.jpg",
             "Set video language to Bengali (Bangladesh)",
-        ):
-            with ui.row().classes("items-center gap-2"):
-                ui.icon("check_box_outline_blank").classes("text-sm").style("color:#c0b7a4")
-                ui.label(line).classes("text-xs").style("color:#7b7364")
+        )
+        with get_session() as session:
+            prefs = dict((session.get(Project, project_id).settings_json or {}))
+            checked = prefs.get("publishing_checklist", {})
+
+        def toggle(step: str, value: bool) -> None:
+            with get_session() as session:
+                row = session.get(Project, project_id)
+                saved = dict(row.settings_json or {})
+                state = dict(saved.get("publishing_checklist", {}))
+                state[step] = bool(value)
+                saved["publishing_checklist"] = state
+                row.settings_json = saved
+                session.add(row)
+
+        for step in steps:
+            ui.checkbox(step, value=bool(checked.get(step)), on_change=lambda e, s=step: toggle(s, e.value)).classes("text-xs")
 
 
 # ======================================================================

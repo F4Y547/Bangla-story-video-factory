@@ -120,14 +120,43 @@ class QualityEngine:
         ).all()
         if not audio:
             self._record(False, "voice track", "no narration or dialogue audio", CRITICAL, "audio")
+            self._record(False, "voice assignment", "no dialogue audio to assign", MAJOR, "audio")
             return
         self._record(True, "voice track", f"{len(audio)} voiced lines", MINOR, "audio")
 
         empty = [a for a in audio if a.duration < 0.25]
         self._record(not empty, "voice durations", "every line has measurable audio" if not empty else f"{len(empty)} suspiciously short lines", MAJOR, "audio")
 
+        # Real voice-assignment check: every dialogue speaker must exist as a
+        # project character and keep one consistent voice across the whole film.
+        from ..models import Character
+        characters = {
+            c.char_key: c for c in self.session.exec(
+                select(Character).where(Character.project_id == project.id)
+            ).all()
+        }
         speakers = {a.speaker for a in audio if a.kind == "dialogue" and a.speaker}
-        self._record(True, "voice assignment", f"dialogue speakers: {', '.join(sorted(speakers)) or 'none'}", MINOR, "audio")
+        unknown = sorted(speakers - set(characters))
+        self._record(
+            not unknown,
+            "voice assignment",
+            f"{len(speakers)} speaker(s) mapped to characters"
+            if not unknown else f"dialogue speakers without a character: {', '.join(unknown)}",
+            MAJOR,
+            "audio",
+        )
+        by_speaker: dict[str, set[str]] = {}
+        for a in audio:
+            if a.kind == "dialogue" and a.speaker and a.voice:
+                by_speaker.setdefault(a.speaker, set()).add(a.voice)
+        drifting = {s: sorted(v) for s, v in by_speaker.items() if len(v) > 1}
+        self._record(
+            not drifting,
+            "voice continuity",
+            "each character keeps one voice" if not drifting else f"voice changed for: {drifting}",
+            MAJOR,
+            "audio",
+        )
 
         # overlap check: two lines starting closer than 0.1s would be unintelligible
         overlaps = 0
@@ -177,6 +206,36 @@ class QualityEngine:
             )
         bad = [s for s in segs if s.get("end", 0) <= s.get("start", 0)]
         self._record(not bad, "subtitle timing", "all segments have positive duration" if not bad else f"{len(bad)} invalid segments", CRITICAL, "subtitles")
+        ordered = sorted(segs, key=lambda s: float(s.get("start", 0)))
+        overlaps = [
+            (a.get("index"), b.get("index"))
+            for a, b in zip(ordered, ordered[1:])
+            if float(a.get("end", 0)) > float(b.get("start", 0)) + 0.001
+        ]
+        self._record(
+            not overlaps,
+            "subtitle overlaps",
+            "no overlapping subtitle segments" if not overlaps else f"{len(overlaps)} overlapping pairs: {overlaps[:4]}",
+            MAJOR,
+            "subtitles",
+        )
+        max_end = max((float(s.get("end", 0)) for s in segs), default=0.0)
+        out_of_range = [s.get("index") for s in segs if float(s.get("start", 0)) < 0 or float(s.get("end", 0)) > max_end + 1]
+        self._record(
+            not out_of_range,
+            "subtitle bounds",
+            "all segments within the subtitle timeline" if not out_of_range else f"out-of-range segments: {out_of_range[:6]}",
+            MINOR,
+            "subtitles",
+        )
+        empty = [s.get("index") for s in segs if not str(s.get("text", "")).strip()]
+        self._record(
+            not empty,
+            "subtitle text",
+            "no empty subtitle lines" if not empty else f"empty lines: {empty[:6]}",
+            MAJOR,
+            "subtitles",
+        )
 
     def _check_final_video(self, project: Project, path: Path) -> None:
         try:

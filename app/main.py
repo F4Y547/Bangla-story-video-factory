@@ -6,11 +6,14 @@ from pathlib import Path
 
 from nicegui import app, ui
 
+from .api.management_routes import router as management_router
 from .api.routes import router as api_router
+from .api.voice_routes import router as voice_router
 from .config import ASSETS_DIR, FONTS_DIR, PROJECTS_DIR, settings
 from .db import init_db
 from .pipeline.job_manager import get_job_manager
 from .ui.pages import register_pages
+from .ui.voice_studio_page import register_voice_page
 
 logging.basicConfig(
     level=logging.INFO,
@@ -29,8 +32,11 @@ init_db()
 app.add_static_files("/media", str(PROJECTS_DIR))
 app.add_static_files("/assets", str(ASSETS_DIR))
 app.include_router(api_router)
+app.include_router(management_router)
+app.include_router(voice_router)
 
 register_pages()
+register_voice_page()
 
 
 @app.on_startup

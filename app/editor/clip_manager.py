@@ -24,6 +24,7 @@ log = logging.getLogger(__name__)
 
 ALLOWED_SUFFIXES = {".mp4", ".mov", ".m4v", ".webm", ".mkv"}
 MAX_FILE_BYTES = 500 * 1024 * 1024  # 500 MB per clip
+MIN_FPS, MAX_FPS = 12.0, 120.0
 SHOT_PATTERN = re.compile(r"(SCENE_\d{3}_SHOT_\d{3})", re.IGNORECASE)
 TAKE_PATTERN = re.compile(r"(?:take|v|_t)[_\-]?(\d{1,3})", re.IGNORECASE)
 
@@ -64,6 +65,11 @@ def validate_file(path: Path) -> MediaInfo:
         raise ClipImportError(f"{path.name}: duration {info.duration:.2f}s is too short")
     if info.width < 320 or info.height < 240:
         raise ClipImportError(f"{path.name}: resolution {info.width}x{info.height} is too low")
+    if info.fps and not (MIN_FPS <= info.fps <= MAX_FPS):
+        raise ClipImportError(f"{path.name}: unexpected frame rate {info.fps:.2f} fps")
+    from .media import verify_decodable
+    if not verify_decodable(path):
+        raise ClipImportError(f"{path.name}: video stream failed decode check")
     return info
 
 
@@ -105,7 +111,16 @@ class ClipManager:
         existing = self.session.exec(
             select(VideoAsset).where(VideoAsset.project_id == project.id, VideoAsset.shot_key == key)
         ).all()
-        take_no = take or max([a.take for a in existing] + [0]) + 1
+        requested_take = take or guess_take(source_file.name)
+        if any(a.take == requested_take for a in existing):
+            if take is None:
+                # Filename hint collides: create a fresh take rather than overwrite.
+                requested_take = max([a.take for a in existing] + [0]) + 1
+            else:
+                raise ClipImportError(
+                    f"{key}: take {requested_take} already exists; choose another take number"
+                )
+        take_no = requested_take
         dest = target_dir / f"take_{take_no:03d}{source_file.suffix.lower()}"
         if copy:
             if source_file.resolve() != dest.resolve():
@@ -183,6 +198,8 @@ class ClipManager:
         return {"imported": imported, "failed": failed}
 
     def select_take(self, asset: VideoAsset) -> VideoAsset:
+        if asset.approval == ApprovalState.REJECTED.value:
+            raise ClipImportError("rejected takes cannot be selected; approve it first")
         others = self.session.exec(
             select(VideoAsset).where(
                 VideoAsset.project_id == asset.project_id,

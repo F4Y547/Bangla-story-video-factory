@@ -36,6 +36,7 @@ from ..paths import ProjectPaths, resolve, slugify
 from ..pipeline.job_manager import get_job_manager
 from ..pipeline.production import PipelineError, ProductionPipeline, checkpoint_status
 from ..schemas import StoryRequest
+from ..services import ServiceError, script_service, story_service
 
 router = APIRouter(prefix="/api", tags=["production"])
 
@@ -164,15 +165,15 @@ def generate_story(body: StoryGenerateRequest) -> dict:
 
 
 @router.post("/stories/{story_id}/approve")
-def approve_story(story_id: str) -> dict:
+def approve_story(story_id: str, project_id: str = "") -> dict:
     with get_session() as session:
-        story = session.get(Story, story_id)
-        if story is None:
-            raise HTTPException(404, "story not found")
-        story.approval = ApprovalState.APPROVED.value
-        story.approved_at = utcnow()
-        session.add(story)
-        return {"id": story.id, "approval": story.approval}
+        try:
+            story = story_service.approve(session, story_id)
+        except ServiceError as exc:
+            raise HTTPException(exc.status_code, str(exc)) from exc
+        if project_id and story.project_id != project_id:
+            raise HTTPException(404, "story not found in this project")
+        return {"id": story.id, "approval": story.approval, "approved_at": story.approved_at.isoformat() if story.approved_at else None}
 
 
 @router.post("/scripts/generate")
@@ -188,15 +189,15 @@ def generate_script(body: IdRequest) -> dict:
 
 
 @router.post("/scripts/{script_id}/approve")
-def approve_script(script_id: str) -> dict:
+def approve_script(script_id: str, project_id: str = "") -> dict:
     with get_session() as session:
-        script = session.get(Script, script_id)
-        if script is None:
-            raise HTTPException(404, "script not found")
-        script.approval = ApprovalState.APPROVED.value
-        script.approved_at = utcnow()
-        session.add(script)
-        return {"id": script.id, "approval": script.approval}
+        try:
+            script = script_service.approve(session, script_id)
+        except ServiceError as exc:
+            raise HTTPException(exc.status_code, str(exc)) from exc
+        if project_id and script.project_id != project_id:
+            raise HTTPException(404, "script not found in this project")
+        return {"id": script.id, "approval": script.approval, "approved_at": script.approved_at.isoformat() if script.approved_at else None}
 
 
 @router.post("/characters/generate")
@@ -253,6 +254,8 @@ def get_shot_prompt(shot_id: str, target: str = "flow") -> dict:
 @router.post("/generation/submit")
 def submit_generation(body: IdRequest, stage: str = "flow_package") -> dict:
     """Flow-assisted mode: this prepares the package; it does not call Flow."""
+    if stage not in {"flow_package", "prompts"}:
+        raise HTTPException(400, f"unsupported generation stage: {stage}")
     with get_session() as session:
         project = session.get(Project, body.project_id)
         if project is None:
@@ -301,17 +304,102 @@ def retry_job(job_id: str) -> dict:
         stage = job.stage
         project_id = job.project_id
 
+    # Only stages with a validated dispatcher may be retried. Building a method
+    # name from untrusted stored text is unsafe and silently broke some retries.
+    allowed = {
+        "story", "script", "characters", "storyboard", "prompts", "flow_package",
+        "voice", "subtitles", "timeline", "render", "qc", "run_auto",
+    }
+    if stage not in allowed:
+        raise HTTPException(400, f"stage {stage} cannot be retried automatically")
+
+    request = dict(job.request_json or {})
+
     def run(progress):
         with get_session() as s:
             p = s.get(Project, project_id)
+            if p is None:
+                raise PipelineError("project no longer exists")
             pipe = ProductionPipeline(s, progress=progress)
+            if stage == "timeline":
+                return pipe.build_timeline(
+                    p, profile=request.get("profile"),
+                    music=Path(request["music"]) if request.get("music") else None,
+                )
             fn = getattr(pipe, f"stage_{stage}", None)
             if fn is None:
                 raise PipelineError(f"stage {stage} cannot be retried automatically")
+            if stage == "story":
+                try:
+                    req = StoryRequest.model_validate(request) if request else StoryRequest(
+                        idea=p.idea, genre=p.genre, target_minutes=p.target_minutes
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    req = StoryRequest(idea=p.idea, genre=p.genre, target_minutes=p.target_minutes)
+                return fn(p, req)
+            if stage == "prompts":
+                return fn(p, request.get("target", "flow"))
+            if stage == "render":
+                return fn(
+                    p, profile=request.get("profile", p.export_profile),
+                    quality=request.get("quality", "standard"),
+                    music=Path(request["music"]) if request.get("music") else None,
+                )
             return fn(p)
 
-    new = get_job_manager().submit(project_id, stage, run)
+    new = get_job_manager().submit(project_id, stage, run, request=request)
     return {"job_id": new.id, "status": new.status, "retried_from": job_id}
+
+
+@router.post("/generation/jobs/{job_id}/cancel")
+def cancel_job(job_id: str) -> dict:
+    with get_session() as session:
+        job = session.get(GenerationJob, job_id)
+        if job is None:
+            raise HTTPException(404, "job not found")
+    return {"job_id": job_id, "cancelled": get_job_manager().cancel(job_id)}
+
+
+@router.get("/generation/jobs")
+def list_jobs(project_id: str = "", limit: int = 50) -> dict:
+    from datetime import datetime, timezone
+    with get_session() as session:
+        query = select(GenerationJob)
+        if project_id:
+            query = query.where(GenerationJob.project_id == project_id)
+        rows = session.exec(query.order_by(GenerationJob.created_at.desc()).limit(min(200, max(1, limit)))).all()
+        now = datetime.now(timezone.utc)
+        return {
+            "items": [
+                {
+                    "id": j.id, "project_id": j.project_id, "stage": j.stage,
+                    "status": j.status, "progress": j.progress, "message": j.message,
+                    "error": j.error, "attempts": j.attempts,
+                    "elapsed_seconds": round((j.updated_at - j.created_at).total_seconds(), 1),
+                    "created_at": j.created_at.isoformat(),
+                }
+                for j in rows
+            ]
+        }
+
+
+@router.get("/render-history/{project_id}")
+def render_history(project_id: str) -> dict:
+    with get_session() as session:
+        rows = session.exec(
+            select(RenderJob).where(RenderJob.project_id == project_id)
+            .order_by(RenderJob.created_at.desc())
+        ).all()
+        return {
+            "items": [
+                {
+                    "id": r.id, "status": r.status, "progress": r.progress,
+                    "profile": r.export_profile, "output": r.output_path,
+                    "error": r.error, "created_at": r.created_at.isoformat(),
+                }
+                for r in rows
+            ]
+        }
 
 
 # ----------------------------------------------------------------------
@@ -377,13 +465,16 @@ def list_assets(project_id: str) -> dict:
 @router.post("/voice/generate")
 def generate_voice(body: IdRequest) -> dict:
     project_id = body.project_id
+    with get_session() as session:
+        if session.get(Project, project_id) is None:
+            raise HTTPException(404, "project not found")
 
     def job(progress):
         with get_session() as s:
             p = s.get(Project, project_id)
             return ProductionPipeline(s, progress=progress).stage_voice(p)
 
-    row = get_job_manager().submit(project_id, "voice", job)
+    row = get_job_manager().submit(project_id, "voice", job, request={})
     return {"job_id": row.id, "status": row.status}
 
 
@@ -415,6 +506,14 @@ def assemble_timeline(body: IdRequest) -> dict:
 @router.post("/render")
 def start_render(body: RenderRequest) -> dict:
     project_id = body.project_id
+    from ..config import EXPORT_PROFILES
+    if body.profile not in EXPORT_PROFILES:
+        raise HTTPException(400, f"unknown export profile: {body.profile}")
+    if body.quality not in {"draft", "standard", "premium", "high", "maximum"}:
+        raise HTTPException(400, f"unknown render quality: {body.quality}")
+    with get_session() as session:
+        if session.get(Project, project_id) is None:
+            raise HTTPException(404, "project not found")
 
     def job(progress):
         with get_session() as s:
@@ -424,7 +523,10 @@ def start_render(body: RenderRequest) -> dict:
                 music=Path(body.music_path) if body.music_path else None,
             )
 
-    row = get_job_manager().submit(project_id, "render", job)
+    row = get_job_manager().submit(
+        project_id, "render", job,
+        request={"profile": body.profile, "quality": body.quality, "music": body.music_path},
+    )
     return {"job_id": row.id, "status": row.status}
 
 

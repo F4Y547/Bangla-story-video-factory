@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from .config import PROJECTS_DIR
+from .config import ASSETS_DIR, PROJECTS_DIR, ROOT
 
 
 def slugify(text: str) -> str:
@@ -71,10 +71,43 @@ class ProjectPaths:
             return p.as_posix()
 
 
+class PathSafetyError(ValueError):
+    """Raised when a stored path points outside the allowed project roots."""
+
+
+def within(path: Path, root: Path) -> Path:
+    """Resolve ``path`` and require it to stay inside ``root``."""
+    resolved = path.resolve()
+    try:
+        resolved.relative_to(root.resolve())
+    except ValueError as exc:
+        raise PathSafetyError(f"path {resolved} escapes {root}") from exc
+    return resolved
+
+
 def resolve(rel_path: str) -> Path:
+    """Resolve a stored path to a real file inside an allowed root.
+
+    Project files are stored relative to PROJECTS_DIR; library audio is stored
+    relative to the repository root (``assets/...``). Absolute paths are only
+    accepted when they are inside one of those roots, so a poisoned database row
+    cannot be used to read or delete another project's files.
+    """
     if not rel_path:
         return Path()
     p = Path(rel_path)
     if p.is_absolute():
-        return p
-    return (PROJECTS_DIR / p).resolve()
+        for root in (PROJECTS_DIR, ASSETS_DIR):
+            try:
+                return within(p, root)
+            except PathSafetyError:
+                continue
+        raise PathSafetyError(f"absolute path outside projects/assets is not allowed: {p}")
+    candidate = within(PROJECTS_DIR / p, PROJECTS_DIR)
+    if candidate.exists():
+        return candidate
+    # Library assets are stored as "assets/music/...".
+    asset_candidate = within(ROOT / p, ROOT)
+    if asset_candidate.exists():
+        return asset_candidate
+    return candidate

@@ -9,6 +9,7 @@ the same interface so swapping it does not touch the pipeline.
 """
 from __future__ import annotations
 
+import contextvars
 import logging
 import threading
 import time
@@ -39,6 +40,12 @@ class JobManager:
         self._executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="bsvf-job")
         self._running: dict[str, RunningJob] = {}
         self._lock = threading.Lock()
+        self._project_locks: dict[str, threading.Lock] = {}
+
+    def _project_lock(self, project_id: str) -> threading.Lock:
+        """Serialise jobs that share a project's files and output directory."""
+        with self._lock:
+            return self._project_locks.setdefault(project_id, threading.Lock())
 
     # ------------------------------------------------------------------
     def recover_interrupted(self) -> int:
@@ -66,6 +73,7 @@ class JobManager:
         provider: str = "local",
         model: str = "",
         idempotency_key: str = "",
+        request: Optional[dict] = None,
     ) -> GenerationJob:
         if idempotency_key:
             with get_session() as session:
@@ -88,6 +96,7 @@ class JobManager:
                 provider=provider,
                 model=model,
                 idempotency_key=idempotency_key,
+                request_json=request or {},
                 status=JobStatus.QUEUED.value,
                 message="queued",
             )
@@ -105,6 +114,10 @@ class JobManager:
 
     # ------------------------------------------------------------------
     def _run(self, job_id: str, project_id: str, stage: str, fn: JobFn, cancel: threading.Event) -> None:
+        # Let the submitting request finish its short write transaction before we
+        # open another one; SQLite allows only one writer at a time.
+        time.sleep(0.15)
+
         def progress(pct: float, msg: str = "") -> None:
             if cancel.is_set():
                 raise JobCancelled()
@@ -119,6 +132,18 @@ class JobManager:
                 session.add(job)
 
         started = time.time()
+        if cancel.is_set():
+            with get_session() as session:
+                job = session.get(GenerationJob, job_id)
+                if job:
+                    job.status = JobStatus.CANCELLED.value
+                    job.message = "cancelled before start"
+                    job.updated_at = utcnow()
+                    session.add(job)
+            with self._lock:
+                self._running.pop(job_id, None)
+            return
+
         with get_session() as session:
             job = session.get(GenerationJob, job_id)
             if job is None:
@@ -128,8 +153,13 @@ class JobManager:
             job.attempts += 1
             session.add(job)
 
+        token = _current_cancel.set(cancel)
         try:
-            result = fn(progress)
+            # One job per project at a time: renders, voice and clip writes share
+            # the same directories and would otherwise race.
+            with self._project_lock(project_id):
+                raise_if_cancelled()
+                result = fn(progress)
             with get_session() as session:
                 job = session.get(GenerationJob, job_id)
                 if job:
@@ -169,6 +199,7 @@ class JobManager:
                     project.status = JobStatus.FAILED.value
                     session.add(project)
         finally:
+            _current_cancel.reset(token)
             with self._lock:
                 self._running.pop(job_id, None)
 
@@ -204,6 +235,23 @@ class JobManager:
 
 class JobCancelled(RuntimeError):
     pass
+
+
+# The cancellation event for the job executing in this thread. Engines that run
+# long subprocesses (FFmpeg) can check it and stop cooperatively.
+_current_cancel: contextvars.ContextVar[Optional[threading.Event]] = contextvars.ContextVar(
+    "bsvf_current_cancel", default=None
+)
+
+
+def current_cancel_event() -> Optional[threading.Event]:
+    return _current_cancel.get()
+
+
+def raise_if_cancelled() -> None:
+    event = _current_cancel.get()
+    if event is not None and event.is_set():
+        raise JobCancelled()
 
 
 _manager: Optional[JobManager] = None

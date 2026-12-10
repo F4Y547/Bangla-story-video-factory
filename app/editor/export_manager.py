@@ -29,7 +29,7 @@ def build_metadata(session: Session, project: Project) -> dict:
         tags.append(story.genre.replace("_", " "))
     return {
         "title_bn": title_bn,
-        "title_en": _transliterate_hint(title_bn),
+        "title_en": str((project.settings_json or {}).get("title_en", "")),
         "description": description,
         "tags": tags,
         "hashtags": ["#BanglaStory", "#বাংলাগল্প", "#BanglaCartoon"],

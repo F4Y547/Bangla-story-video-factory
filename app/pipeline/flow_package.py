@@ -22,7 +22,7 @@ from sqlmodel import Session, select
 
 from ..engines.character_engine import character_reference_prompt, environment_reference_prompt
 from ..engines.prompt_engine import prompts_for_project
-from ..models import Character, CharacterAsset, Environment, Project, Script
+from ..models import ApprovalState, Character, CharacterAsset, Environment, Project, Script, Shot
 from ..paths import ProjectPaths, resolve
 from ..schemas import ScriptDoc
 
@@ -60,6 +60,11 @@ def _shot_rows(session: Session, project: Project, script: Script) -> list[dict]
 def export_package(session: Session, project: Project, script: Script) -> Path:
     paths = ProjectPaths(project.id).ensure()
     root = paths.flow_package
+    from ..paths import PathSafetyError, within
+    try:
+        within(root, paths.root)
+    except PathSafetyError as exc:
+        raise RuntimeError("refusing to export a Flow package outside the project directory") from exc
     if root.exists():
         shutil.rmtree(root)
     root.mkdir(parents=True, exist_ok=True)
@@ -67,10 +72,60 @@ def export_package(session: Session, project: Project, script: Script) -> Path:
     (root / "character_refs").mkdir(exist_ok=True)
     (root / "environment_refs").mkdir(exist_ok=True)
     (root / "storyboard").mkdir(exist_ok=True)
+    checklist_dir = root / "reference_checklist"
+    checklist_dir.mkdir(exist_ok=True)
 
     rows = _shot_rows(session, project, script)
     chars = session.exec(select(Character).where(Character.project_id == project.id)).all()
     envs = session.exec(select(Environment).where(Environment.project_id == project.id)).all()
+
+    # ---- per-shot reference checklist ---------------------------------
+    # Transparent: shows exactly which approved references exist. It never claims
+    # the generated frames will be identical.
+    char_by_key = {c.char_key: c for c in chars}
+    key_by_id = {c.id: c.char_key for c in chars}
+    assets = session.exec(
+        select(CharacterAsset).where(CharacterAsset.project_id == project.id)
+    ).all()
+    approved_refs: dict[str, set[str]] = {}
+    for a in assets:
+        if a.approval == ApprovalState.APPROVED.value and resolve(a.file_path).exists():
+            key = key_by_id.get(a.character_id)
+            if key:
+                approved_refs.setdefault(key, set()).add(a.asset_type)
+    essential = ("front", "side", "full_body", "expression")
+    env_by_key = {e.env_key: e for e in envs}
+    shot_rows = session.exec(select(Shot).where(Shot.project_id == project.id)).all()
+    shot_by_key = {s.shot_key: s for s in shot_rows}
+    prompts_by_shot = {p.shot_key: p for p in prompts_for_project(session, project.id, "flow")}
+    for row in rows:
+        keys = [k.strip() for k in row["characters"].split(",") if k.strip()]
+        lines = [f"SHOT: {row['shot']}", f"SCENE: {row['scene']} - {row['scene_title']}", ""]
+        lines.append("CHARACTER REFERENCES (approved images in character_refs/)")
+        missing = []
+        for key in keys:
+            have = sorted(approved_refs.get(key, set()))
+            need = [t for t in essential if t not in have]
+            lines.append(f"  {key}: {'present: ' + ', '.join(have) if have else 'none'}")
+            if need:
+                lines.append(f"    MISSING: {', '.join(need)}")
+                missing.append(key)
+        env = env_by_key.get(row["location"])
+        env_refs = [p for p in (env.reference_paths or []) if resolve(p).exists()] if env else []
+        lines.append("")
+        lines.append(f"ENVIRONMENT: {row['location']}")
+        lines.append(f"  approved reference images: {len(env_refs)}" if env_refs else "  MISSING: no imported reference image")
+        notes = prompts_by_shot.get(row["shot"]).validation_notes if prompts_by_shot.get(row["shot"]) else []
+        if notes:
+            lines.append("")
+            lines.append("PROMPT VALIDATION NOTES:")
+            lines += [f"  - {n}" for n in notes]
+        lines += [
+            "", "WARNING:",
+            "  References improve continuity but do not guarantee frame-identical characters.",
+            "  Generate references in Flow, import them, then re-export this package.",
+        ]
+        (checklist_dir / f"{row['shot']}.txt").write_text("\n".join(lines), encoding="utf-8")
 
     # ---- per-shot prompt files ---------------------------------------
     for row in rows:
