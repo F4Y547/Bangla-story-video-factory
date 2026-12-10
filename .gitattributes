@@ -1,0 +1,13 @@
+# Normalise line endings so the Docker/Linux path builds the same code that
+# Windows checks out. Text is stored as LF, checked out as LF everywhere.
+* text=auto eol=lf
+
+# Binary assets must never be line-ending converted.
+*.ttf binary
+*.otf binary
+*.mp4 binary
+*.wav binary
+*.mp3 binary
+*.png binary
+*.jpg binary
+*.zip binary

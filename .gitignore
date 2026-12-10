@@ -1,0 +1,30 @@
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.pyo
+
+# Secrets — never commit a real key
+.env
+.env.*
+!.env.example
+
+# Runtime state
+storage/*.db
+storage/*.db-*
+storage/*.log
+storage/fixtures_*/
+projects/*/
+!projects/.gitkeep
+
+# Generated media: rebuild these locally, do not ship them
+assets/music/*.wav
+assets/music/*.mp3
+assets/sfx/*.wav
+assets/sfx/*.mp3
+
+# Test and tooling scratch
+.pytest_cache/
+.pytest-tmp/
+.shots/
+.tmp_frames/

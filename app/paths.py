@@ -1,0 +1,80 @@
+"""Filesystem layout for a production project.
+
+Mirrors the asset structure described in PRD Module 07 while adding folders for
+voice, subtitles, QC and Flow packages.
+"""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+from .config import PROJECTS_DIR
+
+
+def slugify(text: str) -> str:
+    cleaned = re.sub(r"[^a-zA-Z0-9\u0980-\u09FF]+", "-", text.strip()).strip("-")
+    return (cleaned or "project").lower()[:60]
+
+
+class ProjectPaths:
+    def __init__(self, project_id: str):
+        self.root = PROJECTS_DIR / project_id
+        self.project_json = self.root / "project.json"
+        self.imports = self.root / "imports"
+        self.scenes = self.root / "scenes"
+        self.characters = self.root / "characters"
+        self.environments = self.root / "environments"
+        self.storyboard = self.root / "storyboard"
+        self.audio = self.root / "audio"
+        self.narration = self.audio / "narration"
+        self.dialogue = self.audio / "dialogue"
+        self.audio_final = self.audio / "final"
+        self.music = self.audio / "music"
+        self.sfx = self.audio / "sfx"
+        self.subtitles = self.root / "subtitles"
+        self.exports = self.root / "exports"
+        self.qc = self.root / "qc"
+        self.flow_package = self.root / "flow_package"
+        self.logs = self.root / "logs"
+
+    def ensure(self) -> "ProjectPaths":
+        for p in (
+            self.root, self.imports, self.scenes, self.characters, self.environments,
+            self.storyboard, self.audio, self.narration, self.dialogue, self.audio_final,
+            self.music, self.sfx, self.subtitles, self.exports, self.qc,
+            self.flow_package, self.logs,
+        ):
+            p.mkdir(parents=True, exist_ok=True)
+        return self
+
+    def shot_dir(self, scene_key: str, shot_key: str) -> Path:
+        d = self.scenes / scene_key / shot_key
+        (d / "references").mkdir(parents=True, exist_ok=True)
+        return d
+
+    def character_dir(self, char_key: str) -> Path:
+        d = self.characters / char_key
+        (d / "references").mkdir(parents=True, exist_ok=True)
+        return d
+
+    def environment_dir(self, env_key: str) -> Path:
+        d = self.environments / env_key
+        (d / "references").mkdir(parents=True, exist_ok=True)
+        return d
+
+    def rel(self, path: Path | str) -> str:
+        """Store paths relative to the projects root so the DB stays portable."""
+        p = Path(path).resolve()
+        try:
+            return p.relative_to(PROJECTS_DIR.resolve()).as_posix()
+        except ValueError:
+            return p.as_posix()
+
+
+def resolve(rel_path: str) -> Path:
+    if not rel_path:
+        return Path()
+    p = Path(rel_path)
+    if p.is_absolute():
+        return p
+    return (PROJECTS_DIR / p).resolve()
